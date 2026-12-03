@@ -1,347 +1,16 @@
 import { h, render as paint } from 'preact';
-import { showSession } from './blocks.jsx';
 import { retheme } from './diagram.js';
-import { Board, CardBody, Sessions, Sidebar, Tabs } from './view.jsx';
+import { attempt, refill, schedule, status } from './save.js';
+import { tell } from './sidebar.js';
+import { $, S, clone, same } from './state.js';
+import { Board, CardBody } from './view.jsx';
 
-const $ = (s) => document.querySelector(s);
-const clone = (v) => JSON.parse(JSON.stringify(v));
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-
-const [, kind, part = ''] = location.pathname.split('/');
-const SESSION = kind === 's' ? decodeURIComponent(part) : null;
-const ID = SESSION === null ? part : '';
-const API = SESSION === null ? `/api/b/${ID}` : `/api/s/${encodeURIComponent(SESSION)}`;
-if (SESSION !== null) document.body.classList.add('on-session');
-
-// base is the board the server last acknowledged; local edits are relative
-// to it. The server merges {base, board} against the file, so this client
-// never merges anything itself.
-export const S = {
-  board: { columns: [] },
-  base: null,             // null until the first board: an edit saved against no base replaces every column
-  user: '',               // author of comments posted here
-  file: '',
-  sel: { c: 0, i: -1 },   // i === -1 selects the column header
-  edit: null,             // { c } while a column title is edited
-  editSnap: null,
-  adding: null,           // { key, i } while the modal drafts a new card for column colKey key, at i
-  newCard: { title: '', notes: '' }, // the draft, kept when the modal closes without adding it
-  undo: [],               // { before, after } board steps
-  dirty: false,
-  inflight: false,
-  timer: 0,
-  open: null,             // id of the card in the modal
-  drafts: {},             // unsent comment per card id
-  ids: [],                // ids kban made for cards this tab will add
-  drag: null,             // { kind: 'card', from: {c, i}, to } | { kind: 'col', from: c, to }
-};
-
-// --- server ----------------------------------------------------------------
-
-function loaded({ file, project, user, board, error }) {
-  S.file = file;
-  S.user = user;
-  $('#file').textContent = project;
-  document.title = `${project} / ${file}`;
-  receive({ board, error });
-  if (!S.dirty && !S.inflight) status('saved'); // else the save still owed says how it went
-  refill();
-}
-
-// kban makes every card id. The tab keeps at least 16 in hand, topped up
-// after every add, so adding a card never waits on the server: a burst of
-// adds outruns a round trip at 4, measured.
-let refilling = false;
-async function refill() {
-  if (S.ids.length >= 16 || refilling) return;
-  refilling = true;
-  try { S.ids.push(...await (await fetch('/api/ids', { method: 'POST' })).json()); } catch {}
-  refilling = false;
-}
-
-function receive({ board, error }) {
-  problem(error);
-  if (board) adopt(board);
-}
-
-// Take a server board, unless local edits are pending; the save that
-// flushes them will bring the server's state back.
-function adopt(board) {
-  if (S.dirty || S.inflight || S.edit) return;
-  S.board = clone(board);
-  S.base = clone(board);
-  render();
-}
-
-function schedule() {
-  S.dirty = true;
-  clearTimeout(S.timer);
-  S.timer = setTimeout(save, 300);
-}
-
-async function send(base, board) {
-  const r = await fetch(`${API}/board`, { method: 'PUT', body: JSON.stringify({ base, board }) });
-  if (r.status === 409) throw Object.assign(new Error(await r.text()), { unreadable: true });
-  if (!r.ok) throw new Error(await r.text());
-  // This tab's own write is no news to it: no dot on this board once it leaves.
-  const version = r.headers.get('X-Kban-Version');
-  see((seen) => { seen[ID] = version; });
-  return r.json();
-}
-
-// One request at a time: S.inflight is the one out, resolving to whether it
-// landed. fail undoes what the attempt assumed.
-function attempt(base, board, fail) {
-  status('saving');
-  return S.inflight = send(base, board).then(
-    (merged) => { settle(merged); return true; },
-    (e) => { S.inflight = false; fail(); failed(e); return false; });
-}
-
-function save() {
-  if (S.inflight) return S.inflight;
-  S.dirty = false;
-  const prevBase = S.base;
-  const board = clone(S.board);
-  S.base = board;
-  return attempt(prevBase, board, () => {
-    S.base = prevBase;
-    S.dirty = true;
-    S.timer = setTimeout(save, 2000);
-  });
-}
-
-function settle(merged) {
-  S.inflight = false;
-  problem('');
-  status('saved');
-  if (S.dirty) save();
-  else adopt(merged);
-}
-
-function failed(e) {
-  if (e.unreadable) problem(e.message.trim());
-  status('error', e.unreadable ? 'not saved' : 'save failed: ' + e.message);
-}
-
-// A browser may give up on the stream for good: Firefox does when it drops
-// a silent one after a network change. So the page reconnects itself.
-export function listen() {
-  const es = new EventSource(`${API}/events`);
-  const lost = () => {
-    status('offline');
-    es.close();
-    setTimeout(listen, 2000);
-    // Reconnecting never brings back a board the hub no longer lists.
-    if (SESSION === null) fetch(`${API}/board`).then((r) => r.status === 404 && problem('unlisted',
-      `${S.file} is not in the hub's list of boards (~/.config/kban/boards). Run kban <file> to add it back.`), () => {});
-  };
-  es.onmessage = (e) => receive(JSON.parse(e.data));
-  es.addEventListener('boards', (e) => { boards = JSON.parse(e.data); side(); });
-  es.addEventListener('sessions', (e) => {
-    const ev = JSON.parse(e.data);
-    questions = ev.open;
-    sessions = ev.sessions;
-    side();
-    if (ev.session) session(ev.session);
-    tell();
-  });
-  // The board loads on every open, so one that fails to arrive is a lost
-  // stream too, unless onerror already reopens it. An error while showing
-  // it is a bug, not a lost stream, so it stays uncaught.
-  es.onopen = () => {
-    if (SESSION !== null) return;
-    fetch(`${API}/board`).then((r) => r.json()).then(loaded, () => es.readyState === EventSource.OPEN && lost());
-  };
-  es.onerror = lost;
-}
-
-function status(state, text) {
-  const el = $('#status');
-  el.dataset.state = state;
-  el.textContent = text || { saving: 'saving…', saved: 'saved', offline: 'offline' }[state];
-}
-
-function problem(error, text = `${S.file} can't be read: ${error}. Your changes are kept and will save once it reads again.`) {
-  const el = $('#problem');
-  el.hidden = !error;
-  el.textContent = error ? text : '';
-}
-
-// --- the projects sidebar, the tabs and the Sessions list --------------------
-
-// Painted only here, on the server's boards and sessions events and when the
-// tab shows again, never by render(), which selects inputs and scrolls.
-let boards = [];
-let questions = [];
-let sessions = [];
-const acked = new Set();
-export const sessionURL = (id) => `/s/${encodeURIComponent(id)}`;
-const HERE = SESSION === null ? `/b/${ID}` : sessionURL(SESSION);
-function side() {
-  const visible = document.visibilityState === 'visible';
-  const seen = see((seen) => {
-    for (const b of boards) {
-      if (!(b.id in seen) || (b.id === ID && visible)) seen[b.id] = b.version;
-    }
-    for (const s of sessions) if (s.session === SESSION && s.time && visible) seen[s.session] = s.time;
-  });
-  const all = projects(seen);
-  const here = SESSION === null ? boards.find((b) => b.id === ID)?.project : sessions.find((s) => s.session === SESSION)?.project;
-  const p = all.find((x) => x.name === here);
-  const last = stored('sessionStorage', 'last', (last) => { if (p) last[here] = HERE; });
-  for (const x of all) x.href = landing(x, last[x.name]);
-  paint(h(Sidebar, { projects: all, here }), $('#groups'));
-  paint(p ? h(Tabs, { p, shown: ID, session: SESSION }) : null, $('#tabs'));
-  paint(p && SESSION !== null ? h(Sessions, { p, session: SESSION }) : null, $('#list'));
-  watch();
-  // A question this sidebar shows needs no new tab, hidden or not. The
-  // tailnet listener refuses the ack, so a phone never stops one opening.
-  for (const q of questions) {
-    if (acked.has(q.token)) continue;
-    acked.add(q.token);
-    fetch(`/api/q/${q.token}/ack`, { method: 'POST' }).catch(() => {});
-  }
-}
-
-// A project is the union of its boards', open questions' and sessions', so
-// a repo with no board still shows its agents. Its sessions list waiting
-// ones first, then by newest report, the order the hub sends.
-function projects(seen) {
-  const all = new Map();
-  const at = (name) => all.get(name) || all.set(name, { name, boards: [], sessions: [], tokens: [] }).get(name);
-  for (const b of boards) at(b.project).boards.push({ ...b, changed: seen[b.id] !== b.version });
-  for (const q of questions) at(q.project).tokens.push(q.token);
-  for (const s of sessions) {
-    const waiting = questions.filter((q) => q.session === s.session).length;
-    at(s.project).sessions.push({ ...s, waiting, unread: s.time > (seen[s.session] ?? 0) });
-  }
-  for (const p of all.values()) {
-    p.sessions.sort((a, b) => !a.waiting - !b.waiting);
-    p.unread = p.boards.some((b) => b.changed) || p.sessions.some((s) => s.unread);
-  }
-  return [...all.values()];
-}
-
-function landing(p, last) {
-  const waiting = p.sessions.find((s) => s.waiting);
-  const listed = p.boards.some((b) => `/b/${b.id}` === last) || p.sessions.some((s) => sessionURL(s.session) === last);
-  return waiting ? sessionURL(waiting.session) : listed ? last : p.boards[0] ? `/b/${p.boards[0].id}` : sessionURL(p.sessions[0].session);
-}
-
-// --- a session's page ------------------------------------------------------
-
-function session(s) {
-  const src = s.source;
-  const asking = s.questions.length > 0;
-  const file = $('#file');
-  file.textContent = src ? src.project : 'An agent session';
-  file.title = src?.path || '';
-  document.title = (asking ? '● ' : '') + (src ? [src.task, src.project].filter(Boolean).join(' · ') : 'kban'); // a session that only reported has no task
-  status(asking ? 'asking' : 'idle', asking ? 'Waiting for your answer' : 'Waiting for the next question');
-  showSession(s, $('#sess'));
-}
-
-// see changes the version of each board, and the newest report time of each
-// session, this browser last showed, shared by its tabs, and returns them.
-function see(edit) { return stored('localStorage', 'seen', edit); }
-
-// Even naming a blocked storage throws, so both sides are caught.
-function stored(storage, key, edit) {
-  let v = {};
-  try { v = JSON.parse(window[storage][key] || '{}'); } catch {}
-  edit(v);
-  try { window[storage][key] = JSON.stringify(v); } catch {}
-  return v;
-}
-document.addEventListener('visibilitychange', side);
-
-// Folding is a class and the toggle's own attributes, never a repaint, so
-// the rows (and the question tiles the push counts as shown) stay put.
-// index.html applies it before the first paint. CSS ignores the class at
-// phone width.
-const fold = $('#fold');
-const wide = matchMedia('(width > 820px)');
-function folded(on) {
-  $('#side').classList.toggle('rail', on);
-  const name = on ? 'Expand sidebar' : 'Collapse sidebar';
-  fold.setAttribute('aria-expanded', String(!on));
-  fold.setAttribute('aria-label', name);
-  fold.dataset.tip = `${name} · [`;
-  if (on) fold.removeAttribute('title'); else fold.title = fold.dataset.tip; // the rail tooltip says it
-  try { localStorage.side = on ? 'rail' : 'open'; } catch {}
-}
-folded($('#side').classList.contains('rail'));
-const flip = () => folded(!$('#side').classList.contains('rail'));
-fold.addEventListener('click', flip);
-document.addEventListener('keydown', (e) => {
-  const chord = (e.altKey || e.ctrlKey || e.metaKey) && !e.getModifierState('AltGraph'); // AltGr types [ on many layouts
-  if (e.key !== '[' || e.repeat || chord || !wide.matches || dialog.open || e.target.closest('input, textarea, select, [contenteditable]')) return;
-  e.preventDefault();
-  flip();
-});
-
-// --- what the owner was shown ------------------------------------------------
-
-// The hub pushes each question unless a tab showed it first. Firefox on
-// Wayland calls a tab on another workspace visible; focus it does not claim.
-const onScreen = new Set();
-const watcher = new IntersectionObserver((entries) => {
-  for (const e of entries) {
-    if (e.isIntersecting && e.intersectionRatio >= 0.5) onScreen.add(e.target);
-    else onScreen.delete(e.target);
-    if (!e.target.isConnected) watcher.unobserve(e.target);
-  }
-  tell();
-}, { threshold: [0, 0.5] });
-
-function watch() {
-  for (const el of document.querySelectorAll('#side .item[data-tokens]')) watcher.observe(el);
-}
-
-function tell() {
-  if (document.visibilityState !== 'visible' || !document.hasFocus() || dialog.open) return; // the modal covers the sidebar
-  const tokens = [...onScreen].filter((el) => el.isConnected).flatMap((el) => el.dataset.tokens.split(' ').filter(Boolean));
-  if (!tokens.length) return;
-  fetch('/api/seen', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tokens }) })
-    .catch(() => {});
-}
-addEventListener('focus', tell);
-document.addEventListener('visibilitychange', tell);
-
-// The first attempt that fails ends the wait, and its edit is dropped, as a reload drops it.
-export async function go(url) {
-  if (url === location.pathname) return;
-  clearTimeout(S.timer);
-  while ((S.inflight || S.dirty) && await save());
-  location.assign(url);
-}
-
-// --- theme ---------------------------------------------------------------
-
-// CSS follows the OS until the toggle is clicked; the click is remembered
-// on this device.
-const root = document.documentElement;
-try { if (localStorage.theme) root.dataset.theme = localStorage.theme; } catch {}
-$('#theme').addEventListener('click', () => {
-  const light = (root.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')) === 'light';
-  root.dataset.theme = light ? 'dark' : 'light';
-  try { localStorage.theme = root.dataset.theme; } catch {}
-  retheme();
-});
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', retheme);
-
-// --- note ------------------------------------------------------------------
-
-// The note is the board's instructions. It edits in place: no edit mode,
-// and render() leaves it alone while it has focus so typing is never
-// clobbered.
-const note = $('#note');
-note.addEventListener('input', () => {
-  S.board.instructions = note.value;
-  grow(note);
-  schedule();
-});
+const note = document.querySelector('#note');
+const board = document.querySelector('#board');
+export const dialog = document.querySelector('#card');
+// The marker is the one node in #board that Preact does not own, so render()
+// takes it out first; the next dragover puts it back.
+const marker = document.createElement('div');
 
 function grow(el) {
   el.style.height = 'auto';
@@ -538,102 +207,7 @@ export function leaveEdit(e) {
   if (!rendering && !e.currentTarget.contains(e.relatedTarget)) endEdit();
 }
 
-// --- keyboard --------------------------------------------------------------
-
-document.addEventListener('keydown', (e) => {
-  if (dialog.open) return cardKeys(e);
-  if (!S.base || e.target.matches('input, textarea') || e.altKey || e.ctrlKey || e.metaKey) return;
-  if (e.key === 'Enter' && e.target.matches('button')) return; // let a focused button click
-  const cols = S.board.columns;
-  const { c, i } = S.sel;
-  const arrow = { ArrowLeft: 'h', ArrowRight: 'l', ArrowUp: 'k', ArrowDown: 'j' }[e.key];
-  const key = arrow ? (e.shiftKey ? arrow.toUpperCase() : arrow) : e.key;
-  const handled = {
-    h: () => { S.sel.c = c - 1; },
-    l: () => { S.sel.c = c + 1; },
-    k: () => { S.sel.i = i - 1; },
-    j: () => { S.sel.i = i + 1; },
-    H: () => i >= 0 && c > 0 && moveCard(S.sel, { c: c - 1, i: Math.min(i, cols[c - 1].cards.length) }),
-    L: () => i >= 0 && c < cols.length - 1 && moveCard(S.sel, { c: c + 1, i: Math.min(i, cols[c + 1].cards.length) }),
-    K: () => i > 0 && moveCard(S.sel, { c, i: i - 1 }),
-    J: () => i >= 0 && i < cols[c].cards.length - 1 && moveCard(S.sel, { c, i: i + 1 }),
-    Enter: () => cols.length && (i >= 0 ? openCard(c, i) : startEdit({ c })),
-    n: () => addCard(c, i + 1),
-    x: remove,
-    Delete: remove,
-    u: undo,
-    '+': () => addColumn(Math.min(c + 1, cols.length)),
-  }[key];
-  if (!handled) return;
-  e.preventDefault();
-  handled();
-  clampSel();
-  render();
-});
-
-// --- drag and drop ---------------------------------------------------------
-
-// The marker is the one node in #board that Preact does not own, so render()
-// takes it out first; the next dragover puts it back.
-const marker = document.createElement('div');
-
-const board = $('#board');
-board.addEventListener('dragstart', (e) => {
-  const el = e.target.closest('.card, .col-head');
-  if (!el) return;
-  const c = +el.closest('.col').dataset.c;
-  S.drag = el.classList.contains('card') ? { kind: 'card', from: { c, i: +el.dataset.i } } : { kind: 'col', from: c };
-  e.dataTransfer.effectAllowed = 'move';
-  e.dataTransfer.setData('text/plain', '');
-  render();
-});
-
-board.addEventListener('dragover', (e) => {
-  const col = e.target.closest('.col');
-  const drag = S.drag;
-  if (!drag || !col) return;
-  e.preventDefault();
-  const c = +col.dataset.c;
-  if (drag.kind === 'col') {
-    const after = e.clientX > col.getBoundingClientRect().left + col.offsetWidth / 2;
-    marker.className = 'drop col-drop';
-    col.insertAdjacentElement(after ? 'afterend' : 'beforebegin', marker);
-    drag.to = c + (after ? 1 : 0);
-    return;
-  }
-  const cards = [...col.querySelectorAll('.card')];
-  const i = cards.filter((el) => e.clientY > el.getBoundingClientRect().top + el.offsetHeight / 2).length;
-  marker.className = 'drop';
-  if (i < cards.length) cards[i].before(marker);
-  else col.querySelector('.cards').append(marker);
-  drag.to = { c, i };
-});
-
-board.addEventListener('drop', (e) => {
-  e.preventDefault();
-  if (!S.drag || S.drag.to === undefined) return;
-  const { kind, from, to } = S.drag;
-  S.drag = null;
-  marker.remove();
-  if (kind === 'col') {
-    if (to !== from && to !== from + 1) moveColumn(from, to > from ? to - 1 : to);
-  } else if (to.c === from.c) {
-    const i = to.i > from.i ? to.i - 1 : to.i;
-    if (i !== from.i) moveCard(from, { c: to.c, i });
-  } else {
-    moveCard(from, to);
-  }
-});
-
-board.addEventListener('dragend', () => {
-  S.drag = null;
-  marker.remove();
-  render();
-});
-
 // --- the card modal ----------------------------------------------------------
-
-const dialog = $('#card');
 
 export function openCard(c, i) {
   if (!S.base) return;
@@ -669,27 +243,6 @@ export function closeCard() {
   leaveField();
   dialog.close();
 }
-
-// close fires a task later, possibly after the next card was opened.
-dialog.addEventListener('close', () => {
-  if (dialog.open) return;
-  const at = find(S.open);
-  if (at) S.sel = { c: at.c, i: at.i };
-  S.open = null;
-  S.adding = null;
-  render();
-  tell(); // what the modal covered
-});
-
-dialog.addEventListener('cancel', (e) => {
-  if (dialog.contains(document.activeElement) && document.activeElement.matches('input, textarea')) {
-    e.preventDefault();
-    leaveField();
-  }
-});
-
-// A press on the backdrop targets the dialog itself.
-dialog.addEventListener('pointerdown', (e) => { if (e.target === dialog) closeCard(); });
 
 function cardKeys(e) {
   const typing = e.target.matches('input, textarea');
@@ -757,9 +310,6 @@ export function notesInput(e) {
 // click, so .held keeps the source shown until the click that follows the
 // release. A drag or a touch scroll ends a press with pointercancel instead.
 let pressing = false;
-addEventListener('pointerdown', () => { pressing = true; }, true);
-for (const end of ['pointerup', 'pointercancel']) addEventListener(end, () => { pressing = false; }, true);
-
 // Render on leaving, so the rendered view shows the edit now, not when the
 // save lands, which while the file is unreadable is never.
 export function notesBlur(e) {
@@ -775,8 +325,6 @@ export function notesBlur(e) {
   notesFrom = null;
   if (!rendering) render();
 }
-
-addEventListener('resize', () => { for (const el of dialog.querySelectorAll('textarea')) grow(el); }); // text re-wraps
 
 export function draftInput(e) {
   if (S.open) S.drafts[S.open] = e.currentTarget.value;
@@ -860,4 +408,146 @@ export function render() {
   } else if (!dialog.open && !S.drag) { // scrolling mid-drag would move the board under the pointer
     board.querySelector('.sel')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
+}
+
+export function startBoard() {
+  // --- theme ---------------------------------------------------------------
+
+  // CSS follows the OS until the toggle is clicked; the click is remembered
+  // on this device.
+  const root = document.documentElement;
+  try { if (localStorage.theme) root.dataset.theme = localStorage.theme; } catch {}
+  $('#theme').addEventListener('click', () => {
+    const light = (root.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')) === 'light';
+    root.dataset.theme = light ? 'dark' : 'light';
+    try { localStorage.theme = root.dataset.theme; } catch {}
+    retheme();
+  });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', retheme);
+
+  // --- note ------------------------------------------------------------------
+
+  // The note is the board's instructions. It edits in place: no edit mode,
+  // and render() leaves it alone while it has focus so typing is never
+  // clobbered.
+  note.addEventListener('input', () => {
+    S.board.instructions = note.value;
+    grow(note);
+    schedule();
+  });
+
+  // --- keyboard --------------------------------------------------------------
+
+  document.addEventListener('keydown', (e) => {
+    if (dialog.open) return cardKeys(e);
+    if (!S.base || e.target.matches('input, textarea') || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === 'Enter' && e.target.matches('button')) return; // let a focused button click
+    const cols = S.board.columns;
+    const { c, i } = S.sel;
+    const arrow = { ArrowLeft: 'h', ArrowRight: 'l', ArrowUp: 'k', ArrowDown: 'j' }[e.key];
+    const key = arrow ? (e.shiftKey ? arrow.toUpperCase() : arrow) : e.key;
+    const handled = {
+      h: () => { S.sel.c = c - 1; },
+      l: () => { S.sel.c = c + 1; },
+      k: () => { S.sel.i = i - 1; },
+      j: () => { S.sel.i = i + 1; },
+      H: () => i >= 0 && c > 0 && moveCard(S.sel, { c: c - 1, i: Math.min(i, cols[c - 1].cards.length) }),
+      L: () => i >= 0 && c < cols.length - 1 && moveCard(S.sel, { c: c + 1, i: Math.min(i, cols[c + 1].cards.length) }),
+      K: () => i > 0 && moveCard(S.sel, { c, i: i - 1 }),
+      J: () => i >= 0 && i < cols[c].cards.length - 1 && moveCard(S.sel, { c, i: i + 1 }),
+      Enter: () => cols.length && (i >= 0 ? openCard(c, i) : startEdit({ c })),
+      n: () => addCard(c, i + 1),
+      x: remove,
+      Delete: remove,
+      u: undo,
+      '+': () => addColumn(Math.min(c + 1, cols.length)),
+    }[key];
+    if (!handled) return;
+    e.preventDefault();
+    handled();
+    clampSel();
+    render();
+  });
+
+  // --- drag and drop ---------------------------------------------------------
+
+  board.addEventListener('dragstart', (e) => {
+    const el = e.target.closest('.card, .col-head');
+    if (!el) return;
+    const c = +el.closest('.col').dataset.c;
+    S.drag = el.classList.contains('card') ? { kind: 'card', from: { c, i: +el.dataset.i } } : { kind: 'col', from: c };
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', '');
+    render();
+  });
+
+  board.addEventListener('dragover', (e) => {
+    const col = e.target.closest('.col');
+    const drag = S.drag;
+    if (!drag || !col) return;
+    e.preventDefault();
+    const c = +col.dataset.c;
+    if (drag.kind === 'col') {
+      const after = e.clientX > col.getBoundingClientRect().left + col.offsetWidth / 2;
+      marker.className = 'drop col-drop';
+      col.insertAdjacentElement(after ? 'afterend' : 'beforebegin', marker);
+      drag.to = c + (after ? 1 : 0);
+      return;
+    }
+    const cards = [...col.querySelectorAll('.card')];
+    const i = cards.filter((el) => e.clientY > el.getBoundingClientRect().top + el.offsetHeight / 2).length;
+    marker.className = 'drop';
+    if (i < cards.length) cards[i].before(marker);
+    else col.querySelector('.cards').append(marker);
+    drag.to = { c, i };
+  });
+
+  board.addEventListener('drop', (e) => {
+    e.preventDefault();
+    if (!S.drag || S.drag.to === undefined) return;
+    const { kind, from, to } = S.drag;
+    S.drag = null;
+    marker.remove();
+    if (kind === 'col') {
+      if (to !== from && to !== from + 1) moveColumn(from, to > from ? to - 1 : to);
+    } else if (to.c === from.c) {
+      const i = to.i > from.i ? to.i - 1 : to.i;
+      if (i !== from.i) moveCard(from, { c: to.c, i });
+    } else {
+      moveCard(from, to);
+    }
+  });
+
+  board.addEventListener('dragend', () => {
+    S.drag = null;
+    marker.remove();
+    render();
+  });
+
+  // close fires a task later, possibly after the next card was opened.
+  dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    const at = find(S.open);
+    if (at) S.sel = { c: at.c, i: at.i };
+    S.open = null;
+    S.adding = null;
+    render();
+    tell(); // what the modal covered
+  });
+
+  dialog.addEventListener('cancel', (e) => {
+    if (dialog.contains(document.activeElement) && document.activeElement.matches('input, textarea')) {
+      e.preventDefault();
+      leaveField();
+    }
+  });
+
+  // A press on the backdrop targets the dialog itself.
+  dialog.addEventListener('pointerdown', (e) => { if (e.target === dialog) closeCard(); });
+
+
+  addEventListener('pointerdown', () => { pressing = true; }, true);
+  for (const end of ['pointerup', 'pointercancel']) addEventListener(end, () => { pressing = false; }, true);
+  addEventListener('resize', () => { for (const el of dialog.querySelectorAll('textarea')) grow(el); }); // text re-wraps
+
 }
