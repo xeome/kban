@@ -7,36 +7,39 @@ person and the agents working alongside them.
 
 ## Commands
 
-    go test ./...          # everything; ~20s, no bun needed
-    go run . board.json    # register a board and open it on the hub (-p port, -no-open, -d)
-    go run . show -f board.json   # the agent commands: show, add, move, set, comment, init
+    make build             # build bin/kban
+    make ui                # rebuild embedded bundles; commit source and output
+    make lint              # Go vet and pinned golangci-lint
+    make test              # install frozen Bun dependencies; run Go and Bun tests
+    make e2e               # run the real binary and UI in headless Chromium
+    make e2e STEP=projects # run one browser step
 
-    cd web && bun install --frozen-lockfile  # once, for UI work
-    bun build.js           # web/src -> ui/app.js; commit both
-    bun test               # Markdown rendering and what it must never emit
-    go build -o /tmp/kban .. && bun e2e/check.mjs /tmp/kban [step]
-                           # the real binary and UI in headless Chromium
+    go test ./...          # Go tests; ~20s, no Bun needed
+    go run ./cmd/kban board.json            # register and open a board (-p port, -no-open, -d)
+    go run ./cmd/kban show -f board.json    # agent commands: show, add, move, set, comment, init
 
 ## Layout
 
-    board.go    Parse / Write / Merge — the format and the conflict rules
-    hub.go      the registry (~/.config/kban/boards) and the 500ms poll
-    server.go   HTTP + SSE, file read/write, the 409 on an unreadable file
-    file.go     update: the one way the file is written; create: a new one
-    cli.go      the agent commands
-    mcp.go      `kban mcp`: the ask and report tools for an agent session, relayed to the hub
-    session.go  questions: held asks, answers, acks, images, reports, /s/{session}
-    push.go     the phone push through ntfy.sh, sent from the poll loop
-    main.go     flags, serving or joining the hub on the port, browser opening
-    ui/         embedded (go:embed) and served as is; app.js is built, never edited
-    web/src/    the UI source: store.js (state, saving, keys, drag), view.jsx
-                (Preact components), md.js (Markdown for notes and comments),
-                blocks.jsx (a session's page), diagram.js (Mermaid)
+    cmd/kban/main.go       flags and command dispatch
+    internal/board/        board.go: Parse, Write, Merge; file.go: Update, Create
+    internal/cli/cli.go    the agent commands
+    internal/mcp/mcp.go    ask and report tools, relayed to the hub by kban mcp
+    internal/hub/          run.go: start or join the hub and open the browser
+                           hub.go: registry (~/.config/kban/boards) and 500ms poll
+                           server.go: HTTP + SSE and board reads and writes
+                           session.go: session state and streams; question.go: held asks,
+                           answers, acks and images; report.go: reports; source.go: project lookup
+                           push.go: phone push through ntfy.sh from the poll loop
+    internal/hub/ui/       embedded and served as is; bundles are built, never edited
+    web/src/               state.js: board state; save.js: saves and events; sidebar.js: sidebar,
+                           tabs and session list; store.js: board editing, keys and drag;
+                           view.jsx: Preact components; md.js: Markdown for notes and comments;
+                           blocks.jsx: session page; diagram.js: Mermaid
 
 ## Rules that break things when ignored
 
 - **The file is the database, and kban is its only writer.** No sidecar
-  state. The registry is the hub's list of boards, never board state. Every card has an id kban made (`newID`), unique in the file; the
+  state. The registry is the hub's list of boards, never board state. Every card has an id kban made (`board.NewID`), unique in the file; the
   browser draws its ids from `POST /api/ids`, agents use the commands. A
   column is identified by its title, repeats numbered by position.
 - **The format is strict, and an unreadable file is never written.** `Parse`
@@ -64,7 +67,7 @@ person and the agents working alongside them.
 - **The server stores what it merged, unaltered.** The JSON encoder is the
   trust boundary: no text can add structure, so none is escaped or
   normalised on the way in.
-- **Every write to an existing board goes through `update`,** which is atomic (temp file +
+- **Every write to an existing board goes through `board.Update`,** which is atomic (temp file +
   rename) and conditional: it renames only if the file still holds what it
   read, else it reads and changes it again. So a command and a browser save
   landing at once both keep their change, and a reader never sees half a
@@ -77,17 +80,17 @@ person and the agents working alongside them.
   and that session's reports. Each session keeps its newest 50 reports, the
   hub at most 500.
   The sidebar (one row per project), the project's tab bar and its Sessions
-  list are painted only by `side()`, on those events and when the tab shows
+  list are painted only by `side()` (`web/src/sidebar.js`), on those events and when the tab shows
   again, never by render(). The page reopens its stream itself after any error
   and loads the board on every open, because Firefox gives up on a silent
   stream after a network change.
 - **Render never touches a focused field.** The modal follows its card by
   id across every board the server pushes, so an agent's comment or rename
   lands while you type without moving your caret. Every
-  text field Preact owns is a `Field` (view.jsx), which goes uncontrolled
+  text field Preact owns is a `Field` (`web/src/view.jsx`), which goes uncontrolled
   while focused; always pass its `value`.
 - **File text, questions and reports become markup only through `md()`,
-  `mdInline()` and `diagram()`;** everything else is JSX text. `Md` (view.jsx)
+  `mdInline()` and `diagram()`;** everything else is JSX text. `Md` (`web/src/view.jsx`)
   renders `md()` and, off the card face, hands each mermaid fence to `diagram()`. `md()`
   escapes HTML, renders an image as a link, and shows a link to anything
   but http(s) or mailto as plain text; `mdInline()` does the same for one
@@ -96,20 +99,20 @@ person and the agents working alongside them.
   themeVariables locked in `secure`, so an `%%{init}%%` line can neither turn
   HTML labels back on nor put a `url()` in the page's CSS.
   An agent's text must never become markup on the user's localhost page.
-- **The committed bundles match their sources.** `bundle_test.go` hashes
-  each bundle's inputs the way build.js does (app.js: web/src and the build
-  files; mermaid.js: the build files alone) and fails when ui/app.js or
-  ui/mermaid.js is stale or hand-edited, so `go install` never needs bun.
+- **The committed bundles match their sources.** `internal/hub/bundle_test.go` hashes
+  each bundle's inputs the way `web/build.js` does (app.js: web/src and the build
+  files; mermaid.js: the build files alone) and fails when `internal/hub/ui/app.js`
+  or `internal/hub/ui/mermaid.js` is stale or hand-edited, so `go install` never needs bun.
 - **A question lives as long as its relay's held request.** The hub
   keeps no question past it: a terminal cancel, a relay that died and a hub
   restart all end the request, and so the question.
 
 ## Testing
 
-`board_test.go` covers the format and merge rules; `server_test.go` covers the
-loop that matters — an agent editing the file while a browser holds a stale
-view — over a real HTTP server and a real temp file; `cli_test.go` covers the
-commands.
+`internal/board/board_test.go` covers the format and merge rules.
+`internal/hub/server_test.go` covers the loop that matters — an agent editing
+the file while a browser holds a stale view — over a real HTTP server and
+a real temp file. `internal/cli/cli_test.go` covers the commands.
 
 Adding a merge or format rule means a case in those tables. Verify a new test
 fails before it passes: break the line it covers, run it, put the line back.

@@ -2,9 +2,12 @@ import { Fragment } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { diagram } from './diagram.js';
 import { md } from './md.js';
+import { go } from './save.js';
+import { sessionURL } from './sidebar.js';
+import { S } from './state.js';
 import {
-  S, addCard, addColumn, addNew, addingColumn, closeCard, colKey, deleteComment, deleteOpenCard, discardNew, draftInput, editKeys, find, go, leaveEdit, moveOpenCard, newNotesInput, newTitleInput, notesBlur, notesFocus,
-  notesInput, openCard, post, remove, sessionURL, startEdit, step, titleBlur, titleFocus, when,
+  addCard, addColumn, addNew, addingColumn, closeCard, colKey, deleteComment, deleteOpenCard, discardNew, draftInput, editKeys, find, leaveEdit, moveOpenCard, newNotesInput, newTitleInput, notesBlur, notesFocus,
+  notesInput, openCard, post, remove, startEdit, step, titleBlur, titleFocus, when,
 } from './store.js';
 
 const X = () => <svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7m0-7l-7 7" /></svg>;

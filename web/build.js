@@ -1,6 +1,6 @@
-// Builds ../ui/app.js and ../ui/mermaid.js, which go:embed serves as is, so
+// Builds ../internal/hub/ui/app.js and ../internal/hub/ui/mermaid.js, which go:embed serves as is, so
 // installing kban needs no bun. Each first line holds a hash of that
-// bundle's inputs and a hash of the rest of the file; bundle_test.go
+// bundle's inputs and a hash of the rest of the file; internal/hub/bundle_test.go
 // recomputes both to fail when a committed bundle is stale or was edited by hand.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -8,7 +8,7 @@ import { join } from 'node:path';
 
 const dir = import.meta.dir;
 
-// Must match bundles and webHash in bundle_test.go. mermaid.js's entry is
+// Must match bundles and webHash in internal/hub/bundle_test.go. mermaid.js's entry is
 // written below, so build.js is its entry file.
 const shared = ['build.js', 'package.json', 'bun.lock'];
 const inputs = {
@@ -33,7 +33,7 @@ async function build(name, opts) {
     process.exit(1);
   }
   const body = await out.outputs[0].text();
-  writeFileSync(join(dir, '../ui', name), `// kban-src ${srcHash(inputs[name])} ${sha256(body)}\n${body}`);
+  writeFileSync(join(dir, '../internal/hub/ui', name), `// kban-src ${srcHash(inputs[name])} ${sha256(body)}\n${body}`);
 }
 
 await build('app.js', { entrypoints: [join(dir, 'src/main.js')], jsx: { runtime: 'automatic', importSource: 'preact' } });

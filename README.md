@@ -6,11 +6,13 @@ comment thread between you.
 
 ## Install
 
-    go install github.com/xeome/kban@latest
+    go install github.com/xeome/kban/cmd/kban@latest
 
 Or from a clone, into `$(go env GOPATH)/bin`:
 
-    go install .
+    go install ./cmd/kban
+
+Both use the committed UI bundles. Installing kban does not require Bun.
 
 ## Use
 
@@ -122,3 +124,21 @@ card face.
 When you and an agent change the board at once, each card, column, order
 and meta key merges separately, and your change wins where both touched the same thing.
 Comments from both sides are kept. `u` undoes only your own last action.
+
+## Development
+
+- `make build` builds `./cmd/kban` as `./bin/kban`.
+- `make lint` runs `go vet ./...` and the pinned Go linter. `make test` runs
+  the Go and Bun tests.
+- `make e2e` builds `./bin/kban` and runs all browser checks in headless Chromium.
+  Use `make e2e STEP=projects` for one step. After editing UI sources, run
+  `make ui` before a standalone `make e2e`.
+- `make ui` builds `internal/hub/ui/app.js` and `internal/hub/ui/mermaid.js`.
+  Commit the bundles with their source changes. Do not edit them by hand.
+
+Use Go 1.26.0 or newer and Bun 1.4.5. The Ubuntu CI job runs `make lint`
+then `make test` on pushes and pull requests. Tests check the committed
+bundles; CI never rebuilds them. Run the Chromium checks locally.
+
+See [Layout](CLAUDE.md#layout) for the code map and
+[Testing](CLAUDE.md#testing) for test guidance and manual browser checks.
