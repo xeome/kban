@@ -213,7 +213,9 @@ func TestRegistry(t *testing.T) {
 	}
 
 	bStream := listen(t, ts.URL+"/api/b/"+fileID(b)+"/events")
-	os.WriteFile(h.registry, []byte(a+"\n"), 0o644) //nolint:errcheck // The next assertions check that the removed board leaves the registry.
+	if err := os.WriteFile(h.registry, []byte(a+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	deadline := time.Now().Add(3 * time.Second)
 	for len(list()) != 1 && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
@@ -268,7 +270,9 @@ func TestRegisterAfterLastLineWithoutNewline(t *testing.T) {
 	a := newBoardFile(t, filepath.Join(t.TempDir(), "a"), "TODO.json", "A")
 	b := newBoardFile(t, filepath.Join(t.TempDir(), "b"), "TODO.json", "B")
 	registry := filepath.Join(t.TempDir(), "boards")
-	os.WriteFile(registry, []byte(a), 0o644) //nolint:errcheck // The resulting registry list checks whether the seed line was present.
+	if err := os.WriteFile(registry, []byte(a), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := register(registry, b); err != nil {
 		t.Fatal(err)
 	}

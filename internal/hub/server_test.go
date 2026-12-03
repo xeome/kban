@@ -239,7 +239,9 @@ func TestCommandDuringSave(t *testing.T) {
 
 func TestPutWritesFile(t *testing.T) {
 	f := start(t)
-	os.Chmod(f.path, 0o640) //nolint:errcheck // The mode assertion checks the permission bits on the saved file.
+	if err := os.Chmod(f.path, 0o640); err != nil {
+		t.Fatal(err)
+	}
 	base := f.get()
 	f.put(base, add(base, 1, "human card"))
 	if got := titles(f.read(), 1); got != "human card" {
@@ -300,7 +302,9 @@ func TestAgentEditReachesOpenTabs(t *testing.T) {
 		t.Fatalf("pushed %+v, want the agent's card in Todo", st)
 	}
 
-	os.WriteFile(f.path, []byte("{\n  \"columns\": [,\n"), 0o644) //nolint:errcheck // The next event assertion checks that the hub saw the broken file.
+	if err := os.WriteFile(f.path, []byte("{\n  \"columns\": [,\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if st := next(); st.Board != nil || !strings.Contains(st.Error, "line 2") {
 		t.Fatalf("pushed %+v, want the parse error with its line", st)
 	}
@@ -340,7 +344,9 @@ func TestInvalidFileIsNeverOverwritten(t *testing.T) {
 	f := start(t)
 	base := f.get()
 	broken := []byte("{\n  \"columns\": [\n    {\"title\": \"Todo\", \"cards\": [], \"colour\": \"red\"}\n  ]\n}\n")
-	os.WriteFile(f.path, broken, 0o644) //nolint:errcheck // The following assertions check the conflict and the unchanged broken file.
+	if err := os.WriteFile(f.path, broken, 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	r := f.send(base, add(base, 1, "human card"))
 	r.Body.Close() //nolint:errcheck // The next assertion checks the conflict status, not body cleanup.

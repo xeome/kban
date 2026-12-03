@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -85,7 +86,9 @@ func TestCLI(t *testing.T) {
 
 	was, _ := os.ReadFile(path)
 	old := time.Now().Add(-time.Hour).Truncate(time.Second)
-	os.Chtimes(path, old, old) //nolint:errcheck // The mtime assertion detects failure to set the old timestamp.
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
 	for _, args := range [][]string{
 		{"move", "-f", path, "Renamed", "Todo"}, // a title where an id belongs
 		{"move", "-f", path, id, "Nowhere"},
@@ -191,5 +194,34 @@ func TestCLIMeta(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(path); !bytes.Equal(got, was) {
 		t.Errorf("a refused set changed the file:\n%s", got)
+	}
+}
+
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+// show exists to print, so output that never arrives is a failure, as > /dev/full is.
+func TestCLIShowFailedWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "board.json")
+	if code, _, stderr := kban(t, "", "init", "-f", path, "Todo"); code != 0 {
+		t.Fatalf("init exited %d: %s", code, stderr)
+	}
+	code, id, stderr := kban(t, "", "add", "-f", path, "Todo", "a")
+	if code != 0 || strings.TrimSpace(id) == "" {
+		t.Fatalf("add exited %d with id %q: %s", code, id, stderr)
+	}
+	for _, args := range [][]string{{"show", "-f", path}, {"show", "-f", path, strings.TrimSpace(id)}} {
+		var errw bytes.Buffer
+		if code := Run(args, strings.NewReader(""), brokenWriter{}, &errw); code != 1 || errw.Len() == 0 {
+			t.Errorf("%v to a failing stdout = %d %q, want 1 with a message", args, code, errw.String())
+		}
+	}
+	// add's card is in the file before it prints, so a nonzero exit would invite a retry that adds it twice.
+	if code := Run([]string{"add", "-f", path, "Todo", "b"}, strings.NewReader(""), brokenWriter{}, io.Discard); code != 0 {
+		t.Errorf("add to a failing stdout exited %d, want 0", code)
+	}
+	if cards := readBoard(t, path).Columns[0].Cards; len(cards) != 2 || cards[1].Title != "b" {
+		t.Errorf("after add to a failing stdout, Todo holds %+v, want a then b", cards)
 	}
 }

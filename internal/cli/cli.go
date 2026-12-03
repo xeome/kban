@@ -27,7 +27,7 @@ func IsCommand(name string) bool { return commands[name] != "" }
 
 // Agents change the board only through these, so every card keeps its id,
 // and a browser save landing during a command keeps both changes. Exit 1 is a usage or lookup error,
-// 2 a file kban cannot read; neither writes the file.
+// or show output that could not be written; 2 a file kban cannot read; neither writes the file.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	name, args := args[0], args[1:]
 	fl := flag.NewFlagSet("kban "+name, flag.ContinueOnError)
@@ -152,9 +152,11 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	switch {
 	case name == "add":
-		fmt.Fprintln(stdout, id) //nolint:errcheck // A stdout write failure does not change the command exit status.
+		fmt.Fprintln(stdout, id) //nolint:errcheck // The card is already in the file; a nonzero exit would invite a retry that adds a second card.
 	case name == "show" && len(a) == 0:
-		io.WriteString(stdout, board.Write(shown)) //nolint:errcheck // A stdout write failure does not change the command exit status.
+		if _, err := io.WriteString(stdout, board.Write(shown)); err != nil {
+			return fail(err)
+		}
 	case name == "show":
 		c, i, err := find(&shown, a[0])
 		if err != nil {
@@ -163,10 +165,12 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		enc := json.NewEncoder(stdout)
 		enc.SetEscapeHTML(false)
 		enc.SetIndent("", "  ")
-		enc.Encode(struct { //nolint:errcheck // A stdout write failure does not change the command exit status.
+		if err := enc.Encode(struct {
 			Column string `json:"column"`
 			board.Card
-		}{shown.Columns[c].Title, shown.Columns[c].Cards[i]})
+		}{shown.Columns[c].Title, shown.Columns[c].Cards[i]}); err != nil {
+			return fail(err)
+		}
 	}
 	return 0
 }

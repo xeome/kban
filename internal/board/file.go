@@ -67,7 +67,7 @@ func replace(path string, was []byte, out string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer os.Remove(f.Name()) //nolint:errcheck // After a successful rename there is no temp file to remove.
+	defer os.Remove(f.Name()) //nolint:errcheck // Best-effort cleanup: after the rename the temp name is gone; on an early return a failed remove leaves only a stray dotfile.
 	_, err = f.WriteString(out)
 	if err == nil {
 		err = f.Chmod(fi.Mode().Perm())
