@@ -81,7 +81,7 @@ func (r *relay) handle(line []byte, stderr io.Writer) {
 	switch msg.Method {
 	case "initialize":
 		var p struct{ ProtocolVersion string }
-		json.Unmarshal(msg.Params, &p) //nolint:errcheck // Keep the existing initialize reply for missing or invalid params.
+		json.Unmarshal(msg.Params, &p) //nolint:errcheck // Missing or malformed params answer with an empty protocolVersion, which the client rejects as a version mismatch.
 		reply(map[string]any{"protocolVersion": p.ProtocolVersion, "capabilities": map[string]any{"tools": map[string]any{}},
 			"serverInfo": map[string]any{"name": "kban", "version": "kban"}})
 	case "tools/list":
@@ -92,7 +92,7 @@ func (r *relay) handle(line []byte, stderr io.Writer) {
 			Name      string
 			Arguments json.RawMessage
 		}
-		json.Unmarshal(msg.Params, &p) //nolint:errcheck // Keep the existing tool dispatch for missing or invalid params.
+		json.Unmarshal(msg.Params, &p) //nolint:errcheck // Dispatch goes by whatever Name decoded; an empty or unknown name is answered with isError set.
 		body := map[string]any{"relay": r.id, "session": r.session, "cwd": r.cwd}
 		switch p.Name {
 		case "ask":
@@ -112,7 +112,7 @@ func (r *relay) handle(line []byte, stderr io.Writer) {
 		go r.post(ctx, msg.ID, p.Name, body)
 	case "notifications/cancelled":
 		var p struct{ RequestID json.RawMessage }
-		json.Unmarshal(msg.Params, &p) //nolint:errcheck // Malformed cancel notifications continue to use the decoded request ID.
+		json.Unmarshal(msg.Params, &p) //nolint:errcheck // A malformed cancel leaves RequestID empty, which matches only a call sent without an id; a notification gets no reply.
 		r.mu.Lock()
 		if cancel := r.calls[string(p.RequestID)]; cancel != nil {
 			cancel()
@@ -162,5 +162,5 @@ func (r *relay) send(msg any) {
 	data, _ := json.Marshal(msg)
 	r.outMu.Lock()
 	defer r.outMu.Unlock()
-	r.out.Write(append(data, '\n')) //nolint:errcheck // There is no reply channel other than this writer; changing relay lifetime is out of scope.
+	r.out.Write(append(data, '\n')) //nolint:errcheck // A failed stdout write means the client is gone; there is no other channel to report it on.
 }

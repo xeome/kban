@@ -27,7 +27,9 @@ func ntfy(t *testing.T, g *sessionHub) <-chan pushed {
 	g.h.push.ntfy = srv.URL + "/"
 	g.h.push.delay = time.Hour
 	g.h.push.topic = filepath.Join(g.dir, "topic")
-	os.WriteFile(g.h.push.topic, []byte("test-topic\n"), 0o644) //nolint:errcheck // The push assertions check the effect of this topic fixture.
+	if err := os.WriteFile(g.h.push.topic, []byte("test-topic\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	g.h.mu.Lock()
 	g.h.tail = "http://100.64.0.1:4177"
 	g.h.mu.Unlock()
@@ -84,7 +86,9 @@ func TestNoPushForAQuestionClosedInTimeOrWithNowhereToSend(t *testing.T) {
 		}},
 		{"cancelled", func(g *sessionHub, r *testrelay.Proc, id int) { r.Cancel(id); g.last("s", "D7", "cancelled") }},
 		{"no topic file", func(g *sessionHub, _ *testrelay.Proc, _ int) {
-			os.Remove(g.h.push.topic) //nolint:errcheck // The intended state is a missing topic file, even if it is already absent.
+			if err := os.Remove(g.h.push.topic); err != nil {
+				g.t.Fatal(err)
+			}
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -127,7 +131,9 @@ func TestASilentNtfyNeverStallsThePollLoop(t *testing.T) {
 	t.Cleanup(srv.CloseClientConnections)
 	h.push.ntfy = srv.URL + "/"
 	h.push.topic = filepath.Join(g.dir, "topic")
-	os.WriteFile(h.push.topic, []byte("t"), 0o644) //nolint:errcheck // The test checks that the request to the fake ntfy hub starts.
+	if err := os.WriteFile(h.push.topic, []byte("t"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	h.push.locked = func() bool { return true }
 	h.push.client.Timeout = 1500 * time.Millisecond
 	h.tail = "http://100.64.0.1:4177"

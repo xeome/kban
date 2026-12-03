@@ -104,7 +104,9 @@ func (g *sessionHub) view(session string) sessionsEvent {
 			name = v
 		} else if v, ok := strings.CutPrefix(sc.Text(), "data: "); ok && name == "sessions" {
 			var out sessionsEvent
-			json.Unmarshal([]byte(v), &out) //nolint:errcheck // Callers assert on the fields of the session event.
+			if err := json.Unmarshal([]byte(v), &out); err != nil {
+				g.t.Fatal(err)
+			}
 			return out
 		}
 	}
@@ -292,9 +294,13 @@ func TestMalformedQuestionsNameTheirPath(t *testing.T) {
 	r := g.relay("s")
 	t.Chdir(g.dir) // so the hub finds a.png, and only its being relative refuses it
 	img := filepath.Join(g.dir, "a.png")
-	os.WriteFile(img, png1, 0o644) //nolint:errcheck // The validation assertions check the behavior with this image fixture.
+	if err := os.WriteFile(img, png1, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	txt := filepath.Join(g.dir, "a.txt")
-	os.WriteFile(txt, []byte("not an image"), 0o644) //nolint:errcheck // The validation assertions check how this non-image fixture is rejected.
+	if err := os.WriteFile(txt, []byte("not an image"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	opts := testrelay.Question()["options"].([]any)
 	noCost := testrelay.Question("options", []any{opts[0], map[string]any{"label": "Redis", "get": "g", "undo": "u"}, opts[2]})
 	three := func(cells ...any) []any { return []any{map[string]any{"label": "Latency", "cells": cells}} }
@@ -395,10 +401,14 @@ func TestImagesAreServedByBlockPathWhileOpen(t *testing.T) {
 	g := startSessions(t)
 	r := g.relay("s")
 	png := filepath.Join(g.dir, "shot.png")
-	os.WriteFile(png, png1, 0o644) //nolint:errcheck // The image response assertions check the PNG fixture bytes.
+	if err := os.WriteFile(png, png1, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	svg := filepath.Join(g.dir, "mock.svg")
 	svgSrc := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>fetch("/x")</script></svg>`)
-	os.WriteFile(svg, svgSrc, 0o644) //nolint:errcheck // The image response assertions check the SVG fixture bytes.
+	if err := os.WriteFile(svg, svgSrc, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	img := func(p string) any { return map[string]any{"kind": "image", "path": p} }
 	id := r.Ask(testrelay.Question("context", []any{textBlock(), img(png)},
 		"rows", []any{map[string]any{"label": "Layout", "cells": []any{img(svg), img(svg), img(svg)}}}))
@@ -428,7 +438,9 @@ func TestImagesAreServedByBlockPathWhileOpen(t *testing.T) {
 	if resp, _ := file(g.ts.URL, "not-the-token", "context[1]"); resp.StatusCode == 200 {
 		t.Error("served under another token")
 	}
-	os.Remove(png) //nolint:errcheck // The next assertion checks that the removed image returns 404.
+	if err := os.Remove(png); err != nil {
+		t.Fatal(err)
+	}
 	if resp, _ := file(g.ts.URL, tok, "context[1]"); resp.StatusCode != 404 {
 		t.Errorf("a file removed after the ask: %s", resp.Status)
 	}
@@ -740,8 +752,10 @@ func TestTheSessionNamesItsProjectBranchAndTask(t *testing.T) {
 	plain := filepath.Join(root, "plain-dir")
 	os.MkdirAll(plain, 0o755) //nolint:errcheck // The project assertion checks the name derived from the plain directory.
 	worktree := filepath.Join(root, "wt-1")
-	os.MkdirAll(worktree, 0o755)                                                                                                   //nolint:errcheck // The project assertion checks resolution of the worktree fixture.
-	os.WriteFile(filepath.Join(worktree, ".git"), []byte("gitdir: "+filepath.Join(repo, ".git", "worktrees", "wt-1")+"\n"), 0o644) //nolint:errcheck // The project assertion checks resolution through this worktree git file.
+	os.MkdirAll(worktree, 0o755) //nolint:errcheck // The project assertion checks resolution of the worktree fixture.
+	if err := os.WriteFile(filepath.Join(worktree, ".git"), []byte("gitdir: "+filepath.Join(repo, ".git", "worktrees", "wt-1")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	g := startSessions(t)
 	for _, c := range []struct{ cwd, project, branch string }{
 		{filepath.Join(repo, "sub"), "projx", "feat-y"}, {plain, "plain-dir", ""}, {worktree, "projx", ""},

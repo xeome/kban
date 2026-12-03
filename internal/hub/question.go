@@ -419,7 +419,7 @@ func (h *hub) answer(w http.ResponseWriter, r *http.Request) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	enc.Encode(res) //nolint:errcheck // The answer state has already changed; there is no alternate response on encode failure.
+	enc.Encode(res) //nolint:errcheck // res holds only strings and values decoded from JSON, and a bytes.Buffer never fails a write.
 	e.done <- bytes.TrimSpace(buf.Bytes())
 	h.closeLocked(e, "answered")
 	h.push.drop(e.token)
