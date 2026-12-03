@@ -122,7 +122,7 @@ export function startSidebar() {
   const fold = $('#fold');
   const wide = matchMedia('(width > 820px)');
   function folded(on) {
-    $('#side').classList.toggle('rail', on);
+    document.documentElement.classList.toggle('rail', on);
     const name = on ? 'Expand sidebar' : 'Collapse sidebar';
     fold.setAttribute('aria-expanded', String(!on));
     fold.setAttribute('aria-label', name);
@@ -130,8 +130,8 @@ export function startSidebar() {
     if (on) fold.removeAttribute('title'); else fold.title = fold.dataset.tip; // the rail tooltip says it
     try { localStorage.side = on ? 'rail' : 'open'; } catch {}
   }
-  folded($('#side').classList.contains('rail'));
-  const flip = () => folded(!$('#side').classList.contains('rail'));
+  folded(document.documentElement.classList.contains('rail'));
+  const flip = () => folded(!document.documentElement.classList.contains('rail'));
   fold.addEventListener('click', flip);
   document.addEventListener('keydown', (e) => {
     const chord = (e.altKey || e.ctrlKey || e.metaKey) && !e.getModifierState('AltGraph'); // AltGr types [ on many layouts
