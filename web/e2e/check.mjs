@@ -1324,7 +1324,7 @@ if (run('fold')) {
   await sleep(300);
   const scrolls = await p.ev(`(() => { const s = document.querySelector('#side'), h = [s.scrollHeight, s.clientHeight]; s.scrollTop = s.scrollHeight;
     return (h[0] > h[1] && s.scrollTop > 0) || JSON.stringify({ scrollHeight: h[0], clientHeight: h[1], scrollTop: s.scrollTop }); })()`);
-  await p.ev(`document.head.insertAdjacentHTML('beforeend', '<style id="hit">#side.rail .tip::after { pointer-events: auto !important }</style>')`);
+  await p.ev(`document.head.insertAdjacentHTML('beforeend', '<style id="hit">html.rail #side .tip::after { pointer-events: auto !important }</style>')`);
   const lastRow = `[...document.querySelectorAll('#groups .item')].at(-1)`;
   const [lx, ly] = await p.ev(`(() => { const t = ${lastRow}.querySelector('.tile').getBoundingClientRect(); return [t.left + t.width / 2, t.top + t.height / 2]; })()`);
   await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: lx, y: ly });
@@ -1359,6 +1359,33 @@ if (run('fold')) {
 
   await p.click('#fold');
   await is(false);
+
+  // Firefox styles #side before a later script can fold it.
+  const cdir = fs.mkdtempSync(path.join(fdir, 'proj-'));
+  const fC = path.join(cdir, 'C.json');
+  fs.writeFileSync(fC, JSON.stringify(board(['C1']), null, 2));
+  const c = join(fC, port, fenv);
+  const row = `#side .item[data-project="${path.basename(cdir)}"]`;
+  const listed = await p.until(`!!document.querySelector('${row}')`) >= 0;
+  await p.send('Page.enable');
+  const { identifier } = (await p.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__side = { runs: [] };
+    new MutationObserver((_, o) => { const s = document.getElementById('side'); if (s) { __side.basis = getComputedStyle(s).flexBasis; o.disconnect(); } }).observe(document, { childList: true, subtree: true });
+    addEventListener('transitionrun', (e) => e.target.closest?.('#side') && __side.runs.push(e.propertyName), true);` })).result;
+  await p.click(row);
+  const switched = await p.until(`!!window.__side && location.pathname === '/b/${c.id}' && document.querySelector('.card')?.textContent.includes('C1')`, 5000) >= 0;
+  await sleep(400); // past the .22s fold
+  const load = await p.ev('JSON.stringify(window.__side)');
+  check('folded, switching project loads the page folded from its first style, with no sidebar motion',
+    listed && switched && load === JSON.stringify({ runs: [], basis: '40px' }), `listed ${row}=${listed} switched=${switched} ${load}`);
+  await p.ev('window.__side.runs = []');
+  await p.click('#fold');
+  const unfolded = await is(true);
+  const runs = await p.ev('window.__side.runs');
+  check('on that page, the toggle still animates the fold', unfolded && runs.includes('flex-basis'), `${await state()} runs=${JSON.stringify(runs)}`);
+  await p.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  await p.click('#fold');
+  await is(false);
+
   await p.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await sleep(400);
   const strip = await p.ev(`(() => { const r = [...document.querySelectorAll('#groups .item')].map((e) => e.getBoundingClientRect());
