@@ -46,7 +46,7 @@ const entry = (id) => `#tabs .tab[data-id="${id}"]`;
 const dot = (id) => `!!document.querySelector('${entry(id)} .dot')`;
 
 const chrome = spawn('chromium', ['--headless=new', '--remote-debugging-port=9339', `--user-data-dir=${dir}/profile`,
-  '--window-size=1440,900', '--no-first-run', '--disable-gpu', 'about:blank'], { stdio: 'ignore' });
+  '--window-size=1440,900', '--blink-settings=primaryHoverType=2,availableHoverTypes=2', '--no-first-run', '--disable-gpu', 'about:blank'], { stdio: 'ignore' });
 procs.push(chrome);
 
 async function tab(url) {
@@ -1092,7 +1092,11 @@ if (run('projects')) {
   const at = async (sel, u) => await p.click(sel) && await p.until(`location.pathname === '${u}' && document.readyState === 'complete' && !!document.querySelector('${row('app')}')`, 5000) >= 0;
 
   const rows = await p.until(`document.querySelectorAll('#groups > *').length === 3`) >= 0
-    && await p.ev(`[...document.querySelectorAll('#groups > *')].map((e) => e.matches('.item[data-project]') ? e.dataset.project : 'not a project row: ' + e.className).sort().join()`);
+    && await p.ev(`[...document.querySelectorAll('#groups > *')].map((e) => {
+      const [link, ...rest] = e.children;
+      return e.matches('.entry') && link?.matches('.item[data-project]') && rest.length <= 1 && rest.every((x) => x.matches('.rm'))
+        ? link.dataset.project : 'not a project row: ' + e.outerHTML.slice(0, 120);
+    }).sort().join()`);
   check('the sidebar holds project rows only', rows === 'app,site,tools', rows);
   const tabs = `[...document.querySelectorAll('#tabs .tab')].map((t) => (t.dataset.id ? t.querySelector('.file').textContent : t.textContent) + (t.getAttribute('aria-current') === 'page' ? '*' : '')).join()`;
   check('a board-only project has no Sessions tab, and /b/{id} selects its tab', await p.ev(tabs) === 'C.json*', await p.ev(tabs));
@@ -1101,6 +1105,15 @@ if (run('projects')) {
   await at(row('app'), `/b/${A}`);
   await at(tabOf(B), `/b/${B}`);
   check('/b/{id} selects its board\'s tab', await p.ev(tabs) === 'A.json,B.json*,Sessions', await p.ev(tabs));
+  // The mark survives only a restore from the back/forward cache, so a fresh load cannot pass.
+  await p.ev('window.__mark = 1');
+  await at(tabOf(A), `/b/${A}`);
+  const hist = (await p.send('Page.getNavigationHistory')).result;
+  await p.send('Page.navigateToHistoryEntry', { entryId: hist.entries[hist.currentIndex - 1].id });
+  const restored = await p.until(`location.pathname === '/b/${B}' && document.readyState === 'complete'`, 5000) >= 0 && await p.ev('window.__mark === 1');
+  kban('add', '-f', fB, 'Todo', 'agent after back');
+  check('a board restored by Back from the cache shows an agent\'s later edit',
+    restored && await p.until(`document.body.innerText.includes('agent after back')`, 4000) >= 0, `restored=${restored}`);
   await at(row('site'), `/b/${C}`);
   check('a project opens on the tab last open in it, before its first board', await at(row('app'), `/b/${B}`), await p.ev('location.pathname'));
 
@@ -1151,6 +1164,177 @@ if (run('projects')) {
   await p.until(`fetch('/api/b/${B}/board').then((r) => r.status === 404)`);
   await p.until(`!document.querySelector('${row('app')} .badge')`);
   check('a project whose last tab is no longer listed opens its first board', await at(row('app'), `/b/${A}`), await p.ev('location.pathname'));
+
+  const asked = [];
+  let accept = true;
+  await p.send('Page.enable');
+  p.on((m) => {
+    if (m.method !== 'Page.javascriptDialogOpening') return;
+    asked.push(m.params.message);
+    p.send('Page.handleJavaScriptDialog', { accept });
+  });
+  const registry = path.join(root, 'kban', 'boards');
+  const lines = () => fs.readFileSync(registry, 'utf8');
+  const rm = (sel) => `${sel} + .rm`;
+  const landed = (u) => p.until(`location.pathname === '${u}' && document.readyState === 'complete' && !!document.querySelector('${row('app')}')`, 5000);
+
+  await p.ev(`document.documentElement.classList.add('rail')`);
+  const railed = await p.ev(`[...document.querySelectorAll('#side .rm')].map((b) => b.checkVisibility()).join()`);
+  await p.ev(`document.documentElement.classList.remove('rail')`);
+  check('on the folded rail no row shows Remove', railed && !railed.includes('true'), railed);
+
+  const O = path.join(root, 'old');
+  fs.mkdirSync(O);
+  const fG = path.join(O, 'G.json');
+  fs.writeFileSync(fG, JSON.stringify(board(['x']), null, 2));
+  const G = join(fG, port, penv).id;
+  await nav(`/b/${G}`);
+  fs.rmSync(O, { recursive: true });
+  const grey = await p.until(`!!document.querySelector('${tabOf(G)}.gone') && !!document.querySelector('${row('old')}.gone')`, 6500);
+  check('a deleted folder greys its tab and project row within about 6 seconds', grey >= 0);
+  await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1000, y: 600 });
+  await p.ev('document.activeElement?.blur(); 1');
+  const opacity = (sel) => p.ev(`getComputedStyle(document.querySelector('${rm(sel)}')).opacity`);
+  const [greyRm, liveRm] = [await opacity(row('old')), await opacity(row('app'))];
+  check('with no hover or focus a greyed project row shows Remove and a live one hides it', greyRm === '1' && liveRm === '0', `greyed=${greyRm} live=${liveRm}`);
+  await p.click(rm(tabOf(G)));
+  const gone = await landed(`/b/${C}`) >= 0 && !await p.ev(`!!document.querySelector('${row('old')}')`);
+  check('one click removes a gone board without asking, and the tab moves to the first project', gone && asked.length === 0 && lines() === `${fC}\n${fA}\n`,
+    `${await p.ev('location.pathname')} asked=${asked.length} ${lines()}`);
+
+  const fD = path.join(Q, 'D.json');
+  fs.writeFileSync(fD, JSON.stringify(board(['y']), null, 2));
+  const D = join(fD, port, penv).id;
+  const cWas = fs.readFileSync(fC, 'utf8');
+  const p2 = await tab(`${base}/b/${C}`);
+  await p.send('Page.bringToFront');
+  await p.until(`!!document.querySelector('${tabOf(D)}')`);
+  // sessionStorage outlives the page.
+  await p.ev(`sessionStorage.log = 'watching'; new MutationObserver(() => { sessionStorage.log += '|' + document.querySelector('#status').textContent + (document.querySelector('#problem').hidden ? '' : ' PROBLEM'); })
+    .observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'data-state'] }); 1`);
+  await p.click(rm(tabOf(C)));
+  const next = await landed(`/b/${D}`) >= 0;
+  const shownLog = await p.ev('sessionStorage.log');
+  check('removing the board the tab shows never shows it offline or unlisted', shownLog?.startsWith('watching') && !/offline|PROBLEM/.test(shownLog), shownLog);
+  check('removing a live board asks once, naming it, and the tab moves to the next tab; its file stays',
+    next && asked.length === 1 && asked[0].includes('site/C.json') && lines() === `${fA}\n${fD}\n` && fs.readFileSync(fC, 'utf8') === cWas,
+    `${await p.ev('location.pathname')} ${JSON.stringify(asked)} ${lines()}`);
+  check('another tab on the removed board shows the unlisted banner',
+    await p2.until(`document.querySelector('#problem:not([hidden])')?.textContent.includes('not in the hub')`, 5000) >= 0);
+
+  join(fC, port, penv);
+  await p.until(`!!document.querySelector('${tabOf(C)}')`);
+  await p.ev(`document.querySelector('.card').click()`);
+  await p.ev(`document.querySelector('#card-title').focus(); document.querySelector('#card-title').select()`);
+  await p.type('kept edit');
+  await p.key('Enter');
+  await p.key('Escape');
+  await p.click(rm(row('site')));
+  const out = await landed(`/b/${A}`) >= 0 && !await p.ev(`!!document.querySelector('${row('site')}')`);
+  check('removing a live project asks once, naming each of its boards',
+    out && asked.length === 2 && asked[1].includes('site/D.json') && asked[1].includes('site/C.json') && lines() === `${fA}\n`,
+    `${await p.ev('location.pathname')} ${JSON.stringify(asked)} ${lines()}`);
+  const dTitles = JSON.parse(fs.readFileSync(fD, "utf8")).columns.flatMap((c) => c.cards).map((c) => c.title);
+  check('an edit not yet saved when the tab removes its own board is in the file', dTitles.includes('kept edit'), JSON.stringify(dTitles));
+
+  join(fC, port, penv);
+  await nav(`/b/${C}`);
+  fs.chmodSync(path.dirname(registry), 0o555);
+  const failed = await p.until(`!!document.querySelector('${tabOf(C)}')`) >= 0 && await p.click(rm(tabOf(C))) && await p.until(`document.querySelector('#status').dataset.state === 'error' && document.querySelector('#status').textContent.startsWith('not removed')`) >= 0;
+  fs.chmodSync(path.dirname(registry), 0o755);
+  check('a removal the hub cannot write keeps the row and shows the error',
+    failed && await p.ev(`!!document.querySelector('${tabOf(C)}')`) && lines() === `${fA}\n${fC}\n`,
+    `${await p.ev(`document.querySelector('#status').textContent`)} ${lines()}`);
+  kban('add', '-f', fC, 'Todo', 'agent after failed removal');
+  check('after a failed removal of its own board the tab shows an agent\'s edit', await p.until(`document.body.innerText.includes('agent after failed removal')`, 4000) >= 0);
+  accept = false;
+  const dialogs = asked.length;
+  await p.click(rm(tabOf(C)));
+  for (const t0 = Date.now(); asked.length === dialogs && Date.now() - t0 < 3000;) await sleep(25);
+  const dismissed = asked.length > dialogs;
+  await sleep(300);
+  kban('add', '-f', fC, 'Todo', 'agent after dismissed removal');
+  check('after a dismissed removal of its own board the tab stays and shows an agent\'s edit',
+    dismissed && await p.until(`document.body.innerText.includes('agent after dismissed removal')`, 4000) >= 0 && lines() === `${fA}\n${fC}\n`,
+    `dismissed=${dismissed} ${await p.ev('location.pathname')} ${lines()}`);
+
+  // A separate origin leaves room for streams held by Chromium's cached pages.
+  const lifePort = 4327;
+  const lifeRoot = fs.mkdtempSync(path.join(dir, 'lifecycle-'));
+  const lifeEnv = { ...env, XDG_CONFIG_HOME: lifeRoot };
+  const [fFirst, fNext] = ['first.json', 'next.json'].map((name) => path.join(lifeRoot, name));
+  for (const f of [fFirst, fNext]) fs.writeFileSync(f, JSON.stringify(board(['x'])));
+  const firstURL = await server(fFirst, lifePort, false, lifeEnv);
+  const lifeHub = procs.at(-1);
+  const firstID = firstURL.split('/').at(-1);
+  const nextID = join(fNext, lifePort, lifeEnv).id;
+  const life = await tab(firstURL);
+  const onBoard = (id) => `location.pathname === '/b/${id}' && document.readyState === 'complete'`;
+  const statusState = `document.querySelector('#status').dataset.state`;
+  const removeHTTP = [];
+  await life.send('Page.enable');
+  await life.send('Network.enable');
+  life.on(({ method, params }) => {
+    if (method === 'Page.javascriptDialogOpening') life.send('Page.handleJavaScriptDialog', { accept: true });
+    if (method === 'Network.responseReceived' && new URL(params.response.url).pathname === '/api/remove') removeHTTP.push(params.response.status);
+  });
+
+  await life.ev(`window.__mark = 1; addEventListener('pageshow', (e) => window.__restored = e.persisted); 1`);
+  if (await life.until(`!!document.querySelector('${tabOf(nextID)}')`) < 0 || !await life.click(rm(tabOf(firstID)))
+    || await life.until(onBoard(nextID)) < 0 || removeHTTP.join() !== '409,204') {
+    throw new Error(`Back setup: own removal did not land on the next board (HTTP ${removeHTTP})`);
+  }
+  const history = (await life.send('Page.getNavigationHistory')).result;
+  await life.send('Page.navigateToHistoryEntry', { entryId: history.entries[history.currentIndex - 1].id });
+  const cached = await life.until(`${onBoard(firstID)} && window.__mark === 1 && window.__restored === true`) >= 0;
+  const banner = await life.until(`document.querySelector('#problem:not([hidden])')?.textContent.includes('not in the hub')`) >= 0;
+  check('Back after own removal restores the cached board and shows the unlisted banner', cached && banner, `cached=${cached} banner=${banner}`);
+
+  await life.send('Page.navigateToHistoryEntry', { entryId: history.entries[history.currentIndex].id });
+  if (await life.until(onBoard(nextID)) < 0) throw new Error('Retry setup: did not return to the next board');
+  const openStreams = '__es.filter((e) => e.readyState === EventSource.OPEN).length';
+  await life.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    window.__es = [];
+    window.__peak = 0;
+    window.__lostAt = null;
+    window.EventSource = class extends EventSource {
+      constructor(url) {
+        super(url);
+        __es.push(this);
+        this.addEventListener('open', () => __peak = Math.max(__peak, ${openStreams}));
+        this.addEventListener('error', () => __lostAt ??= performance.now());
+      }
+    };` });
+  await life.send('Page.reload');
+  if (await life.until(`window.__es?.length === 1 && ${openStreams} === 1 && !!document.querySelector('${rm(tabOf(nextID))}')`) < 0) {
+    throw new Error('Retry setup: no original open stream or Remove button');
+  }
+  const exited = new Promise((resolve) => lifeHub.once('exit', resolve));
+  lifeHub.kill('SIGKILL');
+  await exited;
+  if (await life.until(`${statusState} === 'offline' && __lostAt !== null && __es[0].readyState === EventSource.CLOSED`) < 0) {
+    throw new Error('Retry setup: stopping the hub did not break the original stream');
+  }
+  await server(fNext, lifePort, false, lifeEnv);
+  const registryDir = path.join(lifeRoot, 'kban');
+  fs.chmodSync(registryDir, 0o555);
+  let failedAfter;
+  try {
+    const failed = await life.click(rm(tabOf(nextID))) && await life.until(`${statusState} === 'error'`, 1000) >= 0;
+    failedAfter = await life.ev('Math.round(performance.now() - __lostAt)');
+    if (!failed || removeHTTP.slice(-2).join() !== '409,500' || failedAfter >= 2000) {
+      throw new Error(`Retry setup: Remove must fail before the queued retry (error=${failed}, HTTP ${removeHTTP}, ${failedAfter}ms from loss)`);
+    }
+  } finally {
+    fs.chmodSync(registryDir, 0o755);
+  }
+  // Give the previously queued retry time to open a second stream if it ran.
+  await sleep(2400 - failedAfter);
+  const edited = kban('add', '-f', fNext, 'Todo', 'agent after retry') && await life.until(`document.body.innerText.includes('agent after retry')`, 4000) >= 0;
+  const { open, peak } = await life.ev(`({open: ${openStreams}, peak: __peak})`);
+  console.log(`RETRY  real Remove HTTP 409,500 ${failedAfter}ms after stream loss; open=${open} peak=${peak} edit=${edited}`);
+  check('failed own Remove during a queued retry leaves one open stream and shows a later edit', open === 1 && peak === 1 && edited,
+    `open=${open} peak=${peak} edit=${edited}`);
 }
 
 // --- board switches and Back through Chromium's back/forward cache -----------

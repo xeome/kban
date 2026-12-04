@@ -9,7 +9,7 @@ function loaded({ file, project, user, board, error }) {
   $('#file').textContent = project;
   document.title = `${project} / ${file}`;
   receive({ board, error });
-  if (!S.dirty && !S.inflight) status('saved'); // else the save still owed says how it went
+  if (!S.dirty && !S.inflight && $('#status').dataset.state !== 'error') status('saved'); // else the save still owed, or the removal that failed, says how it went
   refill();
 }
 
@@ -91,7 +91,7 @@ function failed(e) {
 
 let stream, retry;
 
-function stopListening() {
+export function stopListening() {
   stream?.close();
   stream = undefined;
   clearTimeout(retry);
@@ -160,10 +160,15 @@ function session(s) {
   showSession(s, $('#sess'));
 }
 
-// The first attempt that fails ends the wait, and its edit is dropped, as a reload drops it.
-export async function go(url) {
-  if (url === location.pathname) return;
+// The first attempt that fails ends the wait, and its edit is dropped,
+// as a reload drops it.
+export async function leave() {
   clearTimeout(S.timer);
   while ((S.inflight || S.dirty) && await save());
+}
+
+export async function go(url) {
+  if (url === location.pathname) return;
+  await leave();
   location.assign(url);
 }

@@ -83,6 +83,7 @@ func (h *hub) mux(local bool) http.Handler {
 	mux.HandleFunc("GET /api/b/{id}/events", h.on(h.events))
 	mux.HandleFunc("GET /api/boards", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, h.list()) })
 	mux.HandleFunc("POST /api/ids", newIDs)
+	mux.HandleFunc("POST /api/remove", h.remove)
 	mux.HandleFunc("GET /s/{session}", func(w http.ResponseWriter, r *http.Request) { serveUI(w, r, "index.html") })
 	mux.HandleFunc("GET /api/s/{session}/events", h.sessionEvents)
 	mux.HandleFunc("POST /api/q/{token}/answer", h.answer)
@@ -243,6 +244,62 @@ func (h *hub) seen(w http.ResponseWriter, r *http.Request, local bool) {
 		return
 	}
 	h.push.seen(req.Tokens, local)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// A board whose file may still exist is removed only on a request that
+// confirms it, so the first answers 409 with every selected board's name.
+func (h *hub) remove(w http.ResponseWriter, r *http.Request) {
+	if !jsonOnly(r) { // as ask: a cross-site page cannot send JSON without asking first
+		http.Error(w, "Content-Type: application/json", http.StatusUnsupportedMediaType)
+		return
+	}
+	var req struct {
+		IDs     []string
+		Confirm bool
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	ids, lines, names, live := map[string]bool{}, map[string]bool{}, []string{}, false
+	found := make([]*served, len(req.IDs))
+	for i, id := range req.IDs {
+		ids[id] = true
+		found[i] = h.find(id) // reloads on a miss, so a board registered a moment ago asks
+	}
+	gone := map[string]bool{}
+	for _, b := range h.list() {
+		gone[b.ID] = b.Gone
+	}
+	h.mu.Lock()
+	for i, id := range req.IDs {
+		bf := found[i]
+		if bf == nil {
+			continue
+		}
+		for _, line := range h.lines[id] {
+			lines[line] = true
+		}
+		names = append(names, filepath.Base(filepath.Dir(bf.path))+"/"+filepath.Base(bf.path))
+		if _, err := os.Stat(bf.path); !gone[id] || !missing(err) {
+			live = true
+		}
+	}
+	h.mu.Unlock()
+	if live && !req.Confirm {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		json.NewEncoder(w).Encode(names) //nolint:errcheck // There is no alternate response if writing fails.
+		return
+	}
+	// A line that names a board through a symlink in a deleted folder no
+	// longer hashes to its id, so the lines from the last reload count too.
+	if err := unregister(h.registry, func(line string) bool { return lines[line] || ids[fileID(line)] }); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	h.reload()
 	w.WriteHeader(http.StatusNoContent)
 }
 
