@@ -89,16 +89,30 @@ function failed(e) {
   status('error', e.unreadable ? 'not saved' : 'save failed: ' + e.message);
 }
 
+let stream, retry;
+
+function stopListening() {
+  stream?.close();
+  stream = undefined;
+  clearTimeout(retry);
+  retry = undefined;
+}
+
+addEventListener('pagehide', stopListening);
+addEventListener('pageshow', (e) => { if (e.persisted) listen(); });
+
 // A browser may give up on the stream for good: Firefox does when it drops
 // a silent one after a network change. So the page reconnects itself.
 export function listen() {
-  const es = new EventSource(`${API}/events`);
+  stopListening();
+  const es = stream = new EventSource(`${API}/events`);
   const lost = () => {
+    if (stream !== es) return;
     status('offline');
-    es.close();
-    setTimeout(listen, 2000);
+    stopListening();
+    const pending = retry = setTimeout(listen, 2000);
     // Reconnecting never brings back a board the hub no longer lists.
-    if (SESSION === null) fetch(`${API}/board`).then((r) => r.status === 404 && problem('unlisted',
+    if (SESSION === null) fetch(`${API}/board`).then((r) => retry === pending && r.status === 404 && problem('unlisted',
       `${S.file} is not in the hub's list of boards (~/.config/kban/boards). Run kban <file> to add it back.`), () => {});
   };
   es.onmessage = (e) => receive(JSON.parse(e.data));
@@ -114,7 +128,9 @@ export function listen() {
   // it is a bug, not a lost stream, so it stays uncaught.
   es.onopen = () => {
     if (SESSION !== null) return;
-    fetch(`${API}/board`).then((r) => r.json()).then(loaded, () => es.readyState === EventSource.OPEN && lost());
+    fetch(`${API}/board`).then((r) => r.json()).then(
+      (data) => { if (stream === es) loaded(data); },
+      lost);
   };
   es.onerror = lost;
 }
