@@ -1153,6 +1153,78 @@ if (run('projects')) {
   check('a project whose last tab is no longer listed opens its first board', await at(row('app'), `/b/${A}`), await p.ev('location.pathname'));
 }
 
+// --- board switches and Back through Chromium's back/forward cache -----------
+if (run('history')) {
+  const port = 4326;
+  const root = fs.mkdtempSync(path.join(dir, 'history-'));
+  const henv = { ...env, XDG_CONFIG_HOME: root };
+  const [fA, fB] = ['A', 'B'].map((name) => {
+    const f = path.join(root, `${name}.json`);
+    fs.writeFileSync(f, JSON.stringify(board([name])));
+    return f;
+  });
+  const url = await server(fA, port, false, henv);
+  const A = url.split('/').at(-1);
+  const { ok, id: B } = join(fB, port, henv);
+  if (!ok || !B || A === B) throw new Error('history setup: second board did not join');
+  const p = await tab(url);
+  const onBoard = (id, other) => `location.pathname === '/b/${id}' && document.readyState === 'complete'
+    && document.querySelector('#status')?.dataset.state === 'saved' && !!document.querySelector('${entry(other)}')`;
+  if (await p.until(onBoard(A, B)) < 0) throw new Error('history setup: first board and its tabs did not load');
+
+  const bounded = (work) => Promise.race([work, sleep(3000).then(() => false)]);
+  const reaches = (expr) => p.until(expr, 2500).then((ms) => ms >= 0);
+  let completed = 0;
+  for (; completed < 8; completed++) {
+    const [from, to] = completed % 2 ? [B, A] : [A, B];
+    const passed = await bounded((async () => {
+      if (completed === 7) await p.ev(`addEventListener('pageshow', (e) => { window.historyRestored = e.persisted; }, { once: true })`);
+      return await p.click(entry(to)) && await reaches(onBoard(to, from));
+    })());
+    if (!passed) break;
+  }
+  check('eight consecutive board switches reach the right board', completed === 8, `completed=${completed}`);
+  if (completed === 8) {
+    const add = (title) => {
+      if (!kban('add', '-f', fB, 'Todo', title) || !card(read(fB), title)) throw new Error('history setup: CLI edit did not reach the file');
+    };
+    const away = 'Edit while away';
+    if (!await bounded(p.ev(`!${dot(B)}`))) throw new Error('history setup: board already has a change dot');
+    add(away);
+    if (!await bounded(reaches(dot(B)))) throw new Error('history setup: hub did not push the edit before Back');
+
+    const boardURL = new URL(`/api/b/${B}/board`, url).href;
+    const boardLoaded = new Promise((resolve) => {
+      let requestId;
+      p.on(({ method, params }) => {
+        if (method === 'Network.requestWillBeSent' && params.request.method === 'GET' && params.request.url === boardURL) requestId = params.requestId;
+        if (method === 'Network.loadingFinished' && params.requestId === requestId) resolve(true);
+      });
+    });
+    const restored = `${onBoard(B, A)} && window.historyRestored === true`;
+    const cached = await bounded((async () => {
+      await p.send('Network.enable');
+      const { currentIndex, entries } = (await p.send('Page.getNavigationHistory')).result;
+      await p.send('Page.navigateToHistoryEntry', { entryId: entries[currentIndex - 1].id });
+      return reaches(restored);
+    })());
+    check('Back restores the cached board document', cached);
+    if (cached) {
+      const shows = (title) => bounded(reaches(`${restored}
+        && [...document.querySelectorAll('.card')].some((e) => e.innerText.includes('${title}'))`));
+      const caughtUp = await shows(away);
+      check('the restored board shows a CLI edit made while it was away', caughtUp);
+      if (caughtUp) {
+        // The restore GET must finish before the edit that only the stream can show.
+        if (!await bounded(boardLoaded)) throw new Error('history setup: restored board GET did not finish');
+        const later = 'Edit after Back';
+        add(later);
+        check('the restored board shows a later CLI edit without reloading', await shows(later));
+      }
+    }
+  }
+}
+
 // --- pushes: only what the owner was not shown --------------------------------
 // Each "none" row asks a control question whose project row is hidden, so
 // no tab shows it, and asserts only once the control's push has arrived.
