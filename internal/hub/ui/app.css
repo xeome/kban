@@ -63,6 +63,15 @@ svg:where(:not(.diagram svg)) { width: 16px; height: 16px; flex: none; fill: non
 #side .top { display: flex; align-items: center; }
 #side .top > .item { width: 40px; flex: none; }
 #side a.item, .tab, .sessions .item { text-decoration: none; }
+/* Opacity, not
+   visibility, so it stays in Tab order. */
+.entry { display: flex; align-items: center; min-width: 0; }
+.entry > a { flex: 1; min-width: 0; }
+#tabs .entry { flex: none; }
+.entry .rm { visibility: visible; opacity: 0; flex: none; margin: 0 4px; }
+.entry:is(:hover, :focus-within) .rm, .gone + .rm { opacity: 1; }
+@media (hover: none) { .entry .rm { opacity: 1; } }
+.gone { opacity: .45; }
 :is(#side, #tabs, .sessions) .badge { flex: none; display: grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
                background: var(--warm); color: var(--ground); font-size: 11px; font-weight: 600; }
 :is(#side, #tabs, .sessions) .dot { flex: none; width: 8px; height: 8px; margin-right: 3px; border-radius: 50%; background: var(--cool);
@@ -75,6 +84,7 @@ svg:where(:not(.diagram svg)) { width: 16px; height: 16px; flex: none; fill: non
   #side { position: relative; z-index: 2; transition: flex-basis .22s cubic-bezier(.2,.8,.2,1), gap .22s cubic-bezier(.2,.8,.2,1); }
   html.rail #side { flex-basis: 40px; gap: 10px; scrollbar-width: none; }
   html.rail #side .label { opacity: 0; pointer-events: none; transition-delay: 0s; }
+  html.rail #side .rm { display: none; }
   html.rail #side .item { position: relative; gap: 0; anchor-name: --row; anchor-scope: --row; }
   html.rail #side .badge { position: absolute; top: 1px; left: 23px; min-width: 14px; height: 14px; padding: 0 3px; font-size: 9px; }
   html.rail #side .dot { position: absolute; top: 4px; left: 27px; margin: 0; }

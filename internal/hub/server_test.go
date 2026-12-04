@@ -375,3 +375,126 @@ func TestAgentMetaDuringBrowserEdit(t *testing.T) {
 		t.Fatalf("card = %+v, want the browser's notes and the agent's meta", got)
 	}
 }
+
+func removeBoards(t *testing.T, url, contentType string, confirm bool, ids ...string) (int, string) {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"ids": ids, "confirm": confirm})
+	r, err := http.Post(url+"/api/remove", contentType, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close() //nolint:errcheck // The test checks the status and body read below.
+	out, _ := io.ReadAll(r.Body)
+	return r.StatusCode, string(out)
+}
+
+func listedIDs(h *hub) []string {
+	ids := []string{}
+	for _, b := range h.list() {
+		ids = append(ids, b.ID)
+	}
+	return ids
+}
+
+// Scenario: Removing a live board after one confirm
+func TestRemoveLiveBoardAsksOnceAndEditsOnlyTheRegistry(t *testing.T) {
+	root := t.TempDir()
+	q := newBoardFile(t, filepath.Join(root, "q"), "TODO.json", "Q")
+	p := newBoardFile(t, filepath.Join(root, "p"), "TODO.json", "P")
+	r := newBoardFile(t, filepath.Join(root, "r"), "IDEAS.json", "R")
+	h, ts := startHub(t, q, p, r)
+	registry := func() string { b, _ := os.ReadFile(h.registry); return string(b) }
+	was := registry()
+	file, _ := os.ReadFile(p)
+	id := fileID(p)
+
+	if code, _ := removeBoards(t, ts.URL, "text/plain", true, id); code != http.StatusUnsupportedMediaType || registry() != was {
+		t.Fatalf("text/plain removal: %d, registry %q; want 415 and %q", code, registry(), was)
+	}
+	code, body := removeBoards(t, ts.URL, "application/json", false, id)
+	var names []string
+	json.Unmarshal([]byte(body), &names) //nolint:errcheck // An undecodable body leaves names empty, which the check below rejects.
+	if code != http.StatusConflict || len(names) != 1 || names[0] != "p/TODO.json" || registry() != was {
+		t.Fatalf("removal without confirm: %d %s, registry %q; want 409 naming p/TODO.json and the registry unchanged", code, body, registry())
+	}
+	if code, body := removeBoards(t, ts.URL, "application/json", true, id); code != http.StatusNoContent {
+		t.Fatalf("confirmed removal: %d %s, want 204", code, body)
+	}
+	if got := registry(); got != q+"\n"+r+"\n" {
+		t.Errorf("registry = %q, want exactly Q then R", got)
+	}
+	if got, _ := os.ReadFile(p); !bytes.Equal(got, file) {
+		t.Errorf("the removed board's file changed:\n%s", got)
+	}
+	if got := listedIDs(h); len(got) != 2 || got[0] != fileID(q) || got[1] != fileID(r) {
+		t.Errorf("hub lists %v, want Q and R", got)
+	}
+	if code, body := removeBoards(t, ts.URL, "application/json", false, id); code != http.StatusNoContent {
+		t.Errorf("second removal of the same board: %d %s, want 204", code, body)
+	}
+}
+
+// Scenario: Removing with a read-only registry folder
+func TestRemoveIntoReadOnlyRegistryFolderChangesNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores folder permissions")
+	}
+	p := newBoardFile(t, filepath.Join(t.TempDir(), "p"), "TODO.json", "P")
+	h, ts := startHub(t, p)
+	was, _ := os.ReadFile(h.registry)
+	dir := filepath.Dir(h.registry)
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o755) }) //nolint:errcheck // TempDir cleanup reports a folder it cannot remove.
+	code, body := removeBoards(t, ts.URL, "application/json", true, fileID(p))
+	if now, _ := os.ReadFile(h.registry); code != http.StatusInternalServerError || !bytes.Equal(now, was) {
+		t.Errorf("removal into a read-only folder: %d %s, registry %q; want 500 and %q", code, body, now, was)
+	}
+	if got := listedIDs(h); len(got) != 1 {
+		t.Errorf("hub lists %v after a failed removal, want P still", got)
+	}
+}
+
+func TestRemoveGoneBoardDropsEveryLineThatNamedIt(t *testing.T) {
+	dir := t.TempDir()
+	a := newBoardFile(t, filepath.Join(dir, "a"), "TODO.json", "A")
+	k := newBoardFile(t, filepath.Join(dir, "k"), "TODO.json", "K")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Dir(a), link); err != nil {
+		t.Skip(err)
+	}
+	h, ts := startHub(t, a, filepath.Join(link, "TODO.json"), k)
+	id := fileID(a)
+	if err := os.RemoveAll(filepath.Dir(a)); err != nil {
+		t.Fatal(err)
+	}
+	h.poll()
+	h.mu.Lock()
+	h.boards[id].missing = h.boards[id].missing.Add(-goneAfter)
+	h.mu.Unlock()
+	if code, body := removeBoards(t, ts.URL, "application/json", false, id); code != http.StatusNoContent {
+		t.Fatalf("removal of a gone board: %d %s, want 204 with no confirm", code, body)
+	}
+	h.reload()
+	if src, _ := os.ReadFile(h.registry); string(src) != k+"\n" {
+		t.Errorf("registry = %q, want only K", src)
+	}
+	if got := listedIDs(h); len(got) != 1 || got[0] != fileID(k) {
+		t.Errorf("hub lists %v, want only K", got)
+	}
+}
+
+func TestRemoveBoardMissingInsideTheWindowAsks(t *testing.T) {
+	p := newBoardFile(t, filepath.Join(t.TempDir(), "p"), "TODO.json", "P")
+	h, ts := startHub(t, p)
+	was, _ := os.ReadFile(h.registry)
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	h.poll()
+	code, body := removeBoards(t, ts.URL, "application/json", false, fileID(p))
+	if now, _ := os.ReadFile(h.registry); code != http.StatusConflict || !bytes.Equal(now, was) {
+		t.Errorf("removal without confirm: %d %s, registry %q; want 409 and %q", code, body, now, was)
+	}
+}

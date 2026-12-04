@@ -3,7 +3,7 @@ import { useEffect, useRef } from 'preact/hooks';
 import { diagram } from './diagram.js';
 import { md } from './md.js';
 import { go } from './save.js';
-import { sessionURL } from './sidebar.js';
+import { forget, sessionURL } from './sidebar.js';
 import { S } from './state.js';
 import {
   addCard, addColumn, addNew, addingColumn, closeCard, colKey, deleteComment, deleteOpenCard, discardNew, draftInput, editKeys, find, leaveEdit, moveOpenCard, newNotesInput, newTitleInput, notesBlur, notesFocus,
@@ -223,22 +223,34 @@ const Dot = ({ on, label }) => on ? <span class="dot" role="img" aria-label={lab
 // what the hub is told this tab showed.
 export function Sidebar({ projects, here }) {
   return projects.map((p) => (
-    <Link class="item tip" href={p.href} current={p.name === here} data-project={p.name} data-tokens={p.tokens.join(' ')} data-tip={p.name}>
-      <Tile of={p.name} />
-      <span class="label">{p.name}</span>
-      <Badge n={p.tokens.length} />
-      <Dot on={p.unread} label="changed" />
-    </Link>
+    <Entry name={p.name} ids={p.boards.map((b) => b.id)}>
+      <Link class={'item tip' + (p.gone ? ' gone' : '')} href={p.href} current={p.name === here} data-project={p.name} data-tokens={p.tokens.join(' ')} data-tip={p.name}>
+        <Tile of={p.name} />
+        <span class="label">{p.name}</span>
+        <Badge n={p.tokens.length} />
+        <Dot on={p.unread} label="changed" />
+      </Link>
+    </Entry>
   ));
 }
+
+// Remove sits beside the row's link, never in it, where a click would open the link.
+const Entry = ({ name, ids, children }) => (
+  <span class="entry">
+    {children}
+    {ids.length ? <button class="x rm" title={`Remove ${name} from kban`} aria-label={`Remove ${name} from kban`} onClick={() => forget(ids)}><X /></button> : null}
+  </span>
+);
 
 export function Tabs({ p, shown, session }) {
   return (
     <>
       {p.boards.map((b) => (
-        <Link class="tab" href={`/b/${b.id}`} current={b.id === shown} data-id={b.id}>
-          <span class="file">{b.file}</span><Dot on={b.changed} label="changed" />
-        </Link>
+        <Entry name={b.file} ids={[b.id]}>
+          <Link class={'tab' + (b.gone ? ' gone' : '')} href={`/b/${b.id}`} current={b.id === shown} data-id={b.id}>
+            <span class="file">{b.file}</span><Dot on={b.changed} label="changed" />
+          </Link>
+        </Entry>
       ))}
       {p.sessions.length ? (
         <Link class="tab" href={sessionURL(p.sessions[0].session)} current={session !== null} data-tab="sessions">

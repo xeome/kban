@@ -1,4 +1,5 @@
 import { h, render as paint } from 'preact';
+import { go, leave, listen, status, stopListening } from './save.js';
 import { $, ID, SESSION } from './state.js';
 import { dialog } from './store.js';
 import { Sessions, Sidebar, Tabs } from './view.jsx';
@@ -63,6 +64,7 @@ function projects(seen) {
   for (const p of all.values()) {
     p.sessions.sort((a, b) => !a.waiting - !b.waiting);
     p.unread = p.boards.some((b) => b.changed) || p.sessions.some((s) => s.unread);
+    p.gone = p.boards.length > 0 && p.boards.every((b) => b.gone) && !p.sessions.length;
   }
   return [...all.values()];
 }
@@ -71,6 +73,38 @@ function landing(p, last) {
   const waiting = p.sessions.find((s) => s.waiting);
   const listed = p.boards.some((b) => `/b/${b.id}` === last) || p.sessions.some((s) => sessionURL(s.session) === last);
   return waiting ? sessionURL(waiting.session) : listed ? last : p.boards[0] ? `/b/${p.boards[0].id}` : sessionURL(p.sessions[0].session);
+}
+
+// other tabs on it get the unlisted banner from their stream.
+export async function forget(ids) {
+  const post = (sure) => fetch('/api/remove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids, confirm: sure }) });
+  const own = ids.includes(ID);
+  if (own) { await leave(); stopListening(); } // no edit lost and no lost-stream banner when the hub drops this board
+  try {
+    let r = await post(false);
+    if (r.status === 409) {
+      if (!confirm(`Remove ${(await r.json()).join(', ')} from kban? The files stay where they are.`)) {
+        if (own) listen();
+        return;
+      }
+      r = await post(true);
+    }
+    if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
+  } catch (e) {
+    if (own) listen();
+    status('error', `not removed: ${e.message}`);
+    return;
+  }
+  const here = boards.find((b) => b.id === ID)?.project;
+  const at = boards.filter((b) => b.project === here).findIndex((b) => b.id === ID);
+  boards = boards.filter((b) => !ids.includes(b.id));
+  side();
+  if (!own) return;
+  const all = projects(see(() => {})).filter((x) => x.boards.length || x.sessions.length); // what landing can open
+  const p = all.find((x) => x.name === here);
+  const next = p?.boards[at] ?? p?.boards.at(-1);
+  go(next ? `/b/${next.id}` : p ? sessionURL(p.sessions[0].session)
+    : all[0] ? landing(all[0], stored('sessionStorage', 'last', () => {})[all[0].name]) : '/');
 }
 
 // see changes the version of each board, and the newest report time of each

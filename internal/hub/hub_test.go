@@ -388,3 +388,134 @@ func TestBoardRegisteredWhileRunningIsServedAtOnce(t *testing.T) {
 		t.Fatalf("GET B: %d %+v, want B's board", code, got)
 	}
 }
+
+// Scenario: Deleting a board's folder
+func TestGoneAfterTheFileStaysMissing(t *testing.T) {
+	a := newBoardFile(t, filepath.Join(t.TempDir(), "p"), "TODO.json", "A")
+	src, _ := os.ReadFile(a)
+	id := fileID(a)
+	h, ts := startHub(t, a)
+	events := listen(t, ts.URL+"/api/b/"+id+"/events")
+	nextList(t, events)
+	if err := os.Remove(a); err != nil {
+		t.Fatal(err)
+	}
+	h.poll()
+	// Read here, so the next list read is the one sent after the window.
+	if l := nextList(t, events); len(l) != 1 || l[0].Gone {
+		t.Fatalf("boards event the moment the file went = %+v, want it not gone yet", l)
+	}
+	h.mu.Lock()
+	h.boards[id].missing = h.boards[id].missing.Add(-goneAfter)
+	h.mu.Unlock()
+	h.poll()
+	if !h.list()[0].Gone {
+		t.Fatal("not gone after the window")
+	}
+	if l := nextList(t, events); len(l) != 1 || !l[0].Gone {
+		t.Fatalf("boards event after the window = %+v, want the board gone", l)
+	}
+	if err := os.WriteFile(a, src, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.poll()
+	if l := nextList(t, events); len(l) != 1 || l[0].Gone {
+		t.Fatalf("boards event once the file is back = %+v, want it not gone", l)
+	}
+}
+
+func TestNotGoneWhenTheFolderCannotBeRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores folder permissions")
+	}
+	a := newBoardFile(t, filepath.Join(t.TempDir(), "p"), "TODO.json", "A")
+	id := fileID(a)
+	h, ts := startHub(t, a)
+	dir := filepath.Dir(a)
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o755) }) //nolint:errcheck // TempDir cleanup reports a folder it cannot remove.
+	h.poll()
+	h.mu.Lock()
+	h.boards[id].missing = h.boards[id].missing.Add(-goneAfter)
+	h.mu.Unlock()
+	h.poll()
+	if h.list()[0].Gone {
+		t.Error("a board in an unreadable folder is listed gone")
+	}
+	if code, body := removeBoards(t, ts.URL, "application/json", false, id); code != http.StatusConflict {
+		t.Errorf("removal without confirm: %d %s, want 409, because the file may exist", code, body)
+	}
+}
+
+func TestGoneWhenTheFolderBecomesAFile(t *testing.T) {
+	a := newBoardFile(t, filepath.Join(t.TempDir(), "p"), "TODO.json", "A")
+	id := fileID(a)
+	h, _ := startHub(t, a)
+	if err := os.RemoveAll(filepath.Dir(a)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Dir(a), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.poll()
+	h.mu.Lock()
+	h.boards[id].missing = h.boards[id].missing.Add(-goneAfter)
+	h.mu.Unlock()
+	h.poll()
+	if !h.list()[0].Gone {
+		t.Error("a board whose folder became a file is not listed gone")
+	}
+}
+
+func TestRegisterListedBoardInReadOnlyRegistryFolder(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores folder permissions")
+	}
+	dir := filepath.Join(t.TempDir(), "kban")
+	registry := filepath.Join(dir, "boards")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(registry, []byte("/p/TODO.json\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o755) }) //nolint:errcheck // TempDir cleanup reports a folder it cannot remove.
+	if err := register(registry, "/p/TODO.json"); err != nil {
+		t.Errorf("registering a listed board: %v, want nil", err)
+	}
+}
+
+func TestUnregisterThroughSymlinkKeepsTheLink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "dotfiles", "boards")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("/p/TODO.json\n/q/TODO.json\n/r/TODO.json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	registry := filepath.Join(dir, "kban", "boards")
+	if err := os.MkdirAll(filepath.Dir(registry), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, registry); err != nil {
+		t.Skip(err)
+	}
+	if err := unregister(registry, func(line string) bool { return line == "/q/TODO.json" }); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(registry); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("registry after the removal: %v %v, want still a symlink", fi.Mode(), err)
+	}
+	if src, _ := os.ReadFile(target); string(src) != "/p/TODO.json\n/r/TODO.json\n" {
+		t.Errorf("target = %q, want exactly P then R", src)
+	}
+	if fi, _ := os.Stat(target); fi.Mode().Perm() != 0o600 {
+		t.Errorf("target mode = %v, want 0600 as it was", fi.Mode().Perm())
+	}
+}
