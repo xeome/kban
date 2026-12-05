@@ -101,14 +101,15 @@ async function draw(box) {
   }
 }
 
-// Only the svg's own width is set, and only when it changes, so a settled
-// page stays still.
 function fit(box) {
   const svg = box.querySelector('svg');
   const natural = svg?.viewBox.baseVal?.width;
   if (!natural) return;
   const width = `${Math.max(natural * 0.8, Math.min(natural, box.clientWidth))}px`;
   if (svg.style.width !== width) svg.style.width = width;
+  // CSS can switch the floor even when the box did not resize.
+  const floor = `${natural}px`;
+  if (svg.style.getPropertyValue('--diagram-width') !== floor) svg.style.setProperty('--diagram-width', floor);
 }
 const sizes = new ResizeObserver((entries) => {
   for (const { target: box } of entries) {

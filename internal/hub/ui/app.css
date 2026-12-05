@@ -467,6 +467,14 @@ kbd {
 .sessions small { color: var(--dim); font-size: 11px; }
 .on-session #sess { --label: 112px; flex: 1; min-width: 0; min-height: 0; display: block; overflow: hidden auto; padding: 24px 28px 0;
                     container: sess / inline-size; scrollbar-gutter: stable; }
+@container sess (width >= 880px) {
+  .split:has(> .reports) { display: grid; grid-template-columns: minmax(0, min(50%, 820px)) minmax(0, 1fr); gap: 28px; height: 100%; }
+  .split:has(> .reports) > * { min-height: 0; overflow: hidden auto; }
+  .split:has(> .reports) > .left { container: sess / inline-size; }
+  .reports .prose { max-width: none; }
+  .reports .prose :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) { max-width: 72ch; }
+  .reports .diagram > svg { min-width: var(--diagram-width); }
+}
 #sess b { color: var(--bright); font-weight: 600; }
 #sess code { font: 12px var(--mono); padding: 1px 5px; border-radius: 4px; background: var(--hover); border: 1px solid var(--line);
              overflow-wrap: anywhere; }
@@ -597,6 +605,7 @@ details.fold > :is(.detail, .ev) { display: flex; flex-direction: column; gap: 1
 .unsent .btn { margin-top: 10px; }
 
 .reports { margin: 32px 0 24px; padding-top: 16px; border-top: 1px solid var(--line); }
+.reports:focus-visible { outline: 2px solid var(--warm); outline-offset: -2px; }
 .reports h3 { margin: 0 0 10px; font-size: 12px; font-weight: 500; color: var(--dim); }
 .reports > article + article { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
 .reports time { display: block; margin-bottom: 6px; font-size: 12px; color: var(--dim); }

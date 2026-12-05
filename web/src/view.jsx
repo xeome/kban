@@ -281,7 +281,7 @@ export function Sessions({ p, session }) {
 export function Reports({ reports }) {
   if (!reports.length) return null;
   return (
-    <section class="reports" aria-label="Reports">
+    <section class="reports" aria-label="Reports" tabIndex={0}>
       <h3>Reports</h3>
       {reports.map((r) => (
         <article key={r.time} data-time={r.time}>
