@@ -84,11 +84,79 @@ let shown = [];            // [{token, id}] the page last showed
 let unsent = [];           // [{id, words}] typed here for a question that closed unanswered by this page
 let last = null;
 let root = null;
+let stopAnchor = null;
+const isSplit = (split) => getComputedStyle(split).display === 'grid';
+let wasSplit = false;
+const sessionSize = new ResizeObserver(([{ target }]) => {
+  const split = target.firstElementChild;
+  const splitNow = isSplit(split);
+  // Browsers can retain a column's old offset while it cannot scroll.
+  if (splitNow && !wasSplit) split.firstElementChild.scrollTop = 0;
+  if (!splitNow) stopAnchor?.();
+  wasSplit = splitNow;
+});
+
+// Keep the reader's place through the options' later reflow.
+function anchorLeft(left, focused, top, offset) {
+  let scroll, finish;
+  const stopOnScroll = () => { if (left.scrollTop !== scroll) stop(); };
+  const correct = () => {
+    if (!isSplit(left.parentElement) || (focused && document.activeElement !== focused)) return stop();
+    if (!focused) {
+      left.scrollTop = offset;
+      scroll = left.scrollTop;
+      return;
+    }
+    const before = left.scrollTop, deltaBefore = focused.getBoundingClientRect().top - top;
+    left.scrollTop += deltaBefore;
+    // A stuck form can hold the same top across a range of scroll positions.
+    let lo = 0, hi = left.scrollHeight - left.clientHeight;
+    for (;;) {
+      scroll = left.scrollTop;
+      const delta = focused.getBoundingClientRect().top - top;
+      if (Math.abs(delta) <= 1) break;
+      if (delta > 0) lo = scroll;
+      else hi = scroll;
+      const next = Math.round((lo + hi) / 2);
+      if (next <= lo || next >= hi) break;
+      left.scrollTop = next;
+      if (left.scrollTop === scroll) break;
+    }
+    if (Math.abs(focused.getBoundingClientRect().top - top) >= Math.abs(deltaBefore)) left.scrollTop = before;
+    scroll = left.scrollTop;
+  };
+  const sizes = new ResizeObserver(() => {
+    correct();
+    // The option observers schedule their render in this delivery. Release the pixel carry the next frame.
+    if (!focused && stopAnchor && !finish) finish = requestAnimationFrame(() => { correct(); stopAnchor?.(); });
+  });
+  function stop() {
+    sizes.disconnect();
+    cancelAnimationFrame(finish);
+    left.removeEventListener('scroll', stopOnScroll);
+    focused?.removeEventListener('blur', stop);
+    if (!focused) left.style.overflowAnchor = '';
+    stopAnchor = null;
+  }
+  stopAnchor = stop;
+  if (focused) left.scrollTop = offset;
+  else left.style.overflowAnchor = 'none';
+  correct();
+  if (!stopAnchor) return;
+  sizes.observe(left.querySelector('.qs'));
+  left.addEventListener('scroll', stopOnScroll);
+  focused?.addEventListener('blur', stop);
+}
 
 // A question that stops being open keeps the words typed for it, unless
 // this page's own Send got a 200; that 200 also clears the words kept so far.
 export function showSession(s, el) {
+  const firstReport = last && !last.reports.length && s.reports.length;
+  const focused = firstReport && el.contains(document.activeElement) ? document.activeElement : null;
+  const top = focused?.getBoundingClientRect().top;
+  const scroll = firstReport ? el.scrollTop : 0;
   last = s;
+  if (root !== el) sessionSize.observe(el);
   root = el;
   const open = new Set(s.questions.map((q) => q.token));
   for (const q of shown) {
@@ -96,34 +164,45 @@ export function showSession(s, el) {
   }
   shown = [...s.questions.map((q) => ({ token: q.token, id: q.question.id })), ...shown.filter((q) => sending.has(q.token) && !open.has(q.token))];
   render(<Session s={s} />, el);
+  if (firstReport) {
+    const split = el.firstElementChild;
+    if (isSplit(split)) {
+      wasSplit = true;
+      stopAnchor?.();
+      const anchor = focused === document.activeElement ? focused : null;
+      anchorLeft(split.firstElementChild, anchor, top, scroll);
+    }
+  }
 }
 const repaint = () => last && showSession(last, root);
 
 function Session({ s }) {
   return (
-    <>
-      {s.source ? (
-        <div class="who">
-          {s.source.task ? <h2>{s.source.task}</h2> : null}
-          <div class="sub" title={s.source.path}>{[s.source.project, s.source.branch].filter(Boolean).join(' · ')}</div>
-        </div>
-      ) : null}
-      {unsent.length ? <div class="unsents">{unsent.map((u) => <Unsent {...u} />)}</div> : null}
-      <div class="qs">{s.questions.map((q) => <Question key={q.token} token={q.token} q={q.question} lean={leanOf(s.sitting, q)} />)}</div>
-      {s.questions.length ? null : <Waiting sitting={s.sitting} />}
-      {s.sitting.length ? (
-        <section class="sitting" aria-label="Sitting">
-          <h3>Sitting</h3>
-          <ol>{s.sitting.map((e) => (
-            <li class="sit" data-id={e.id} data-status={e.status}>
-              <span class="glyph">{glyph(e)}</span>
-              <div class="txt"><div class="id">{e.id}</div><div class="qq">{e.question}</div><div class="ans">{answerLine(e)}</div></div>
-            </li>
-          ))}</ol>
-        </section>
-      ) : null}
+    <div class="split">
+      <div class="left">
+        {s.source ? (
+          <div class="who">
+            {s.source.task ? <h2>{s.source.task}</h2> : null}
+            <div class="sub" title={s.source.path}>{[s.source.project, s.source.branch].filter(Boolean).join(' · ')}</div>
+          </div>
+        ) : null}
+        {unsent.length ? <div class="unsents">{unsent.map((u) => <Unsent {...u} />)}</div> : null}
+        <div class="qs">{s.questions.map((q) => <Question key={q.token} token={q.token} q={q.question} lean={leanOf(s.sitting, q)} />)}</div>
+        {s.questions.length ? null : <Waiting sitting={s.sitting} />}
+        {s.sitting.length ? (
+          <section class="sitting" aria-label="Sitting">
+            <h3>Sitting</h3>
+            <ol>{s.sitting.map((e) => (
+              <li class="sit" data-id={e.id} data-status={e.status}>
+                <span class="glyph">{glyph(e)}</span>
+                <div class="txt"><div class="id">{e.id}</div><div class="qq">{e.question}</div><div class="ans">{answerLine(e)}</div></div>
+              </li>
+            ))}</ol>
+          </section>
+        ) : null}
+      </div>
       <Reports reports={s.reports} />
-    </>
+    </div>
   );
 }
 
@@ -303,7 +382,7 @@ function Question({ token, q, lean }) {
         </div>
         <div class="echo">{echo}</div>
         <Field tag="textarea" class="words" rows={1} spellcheck placeholder="Your words (optional)" value={words[token] || ''}
-          onInput={(e) => { const t = e.currentTarget; words[token] = t.value; t.style.height = ''; t.style.height = `${Math.min(t.scrollHeight + 2, 160)}px`; }} />
+          onInput={(e) => { stopAnchor?.(); const t = e.currentTarget; words[token] = t.value; t.style.height = ''; t.style.height = `${Math.min(t.scrollHeight + 2, 160)}px`; }} />
         <button class="btn" type="submit" data-ask="1" disabled={busy} title="Send it back for more: plainer, or answering your words. A picked option goes as a lean.">Ask</button>
         <button class="btn primary" type="submit" disabled={busy}>Send</button>
         <div class="status" role="status">{msg}</div>

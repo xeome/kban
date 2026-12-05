@@ -69,7 +69,7 @@ async function tab(url) {
         if (r.result?.exceptionDetails) throw new Error(`${expr}: ${JSON.stringify(r.result.exceptionDetails.exception?.description)}`);
         return r.result?.result?.value;
       };
-      const KEYS = { Tab: 9, Enter: 13, Escape: 27, End: 35, Home: 36, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39 };
+      const KEYS = { Tab: 9, Enter: 13, Escape: 27, PageDown: 34, End: 35, Home: 36, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39 };
       const key = async (k, mods = {}) => {
         const modifiers = (mods.alt ? 1 : 0) | (mods.ctrl ? 2 : 0) | (mods.meta ? 4 : 0) | (mods.shift ? 8 : 0);
         const single = k.length === 1;
@@ -1055,6 +1055,360 @@ if (run('report')) {
   const redrawn = await bp.until(`${shown(notesView)} && ${size} === '${drawnSize}'`, 20000) >= 0;
   check('a diagram in notes typed in while a save lands is drawn at its size once they show again',
     drawnSize && replaced && redrawn, `${drawnSize} -> ${await bp.ev(size)} replaced=${replaced}`);
+
+  const paragraph = 'Read the report beside the questions, without losing your place. '.repeat(12).trim();
+  const longReport = Array.from({ length: 8 }, () => paragraph).join('\n\n');
+  const context = [{ kind: 'text', text: Array.from({ length: 10 }, (_, i) => `- Answer evidence, line ${i + 1}`).join('\n') }];
+  const measure = (p, width, height = 900) => p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width === 390 });
+  const wheel = async (p, sel, deltaY, deltaX = 0) => {
+    const [x, y] = await p.ev(`(() => { const r = document.querySelector('${sel}').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+    await p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY });
+  };
+  const columns = (p) => p.ev(`['#sess', '.left', '.reports'].map((sel) => {
+    const e = document.querySelector(sel); if (!e) return null;
+    const { x, y, right, bottom, width } = e.getBoundingClientRect(), css = getComputedStyle(e);
+    return { x, y, right, bottom, width, content: e.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight),
+      scroll: e.scrollTop, height: e.clientHeight, end: e.scrollHeight };
+  })`);
+  const stackedSheet = (p) => p.ev(`(() => { const sheet = document.querySelector('.q .sheet');
+    return sheet.children[1].getBoundingClientRect().top >= sheet.children[0].getBoundingClientRect().bottom; })()`);
+  const svgMeasure = `(() => { const box = document.querySelector('.reports .diagram'), svg = box.querySelector('svg');
+    return { box: box.getBoundingClientRect().width, height: box.getBoundingClientRect().height, client: box.clientWidth, scroll: box.scrollWidth,
+      natural: svg.viewBox.baseVal.width, width: svg.getBoundingClientRect().width }; })()`;
+  const close = (a, b) => Math.abs(a - b) <= 1;
+  const graph = (n) => fence(`flowchart LR\n  A[${'M'.repeat(n)}] --> B[end]`);
+  const rail = `document.querySelector('#fold').getAttribute('aria-expanded') === 'false'`;
+
+  for (const index of [0, 1]) {
+    const id = `split-${index}`;
+    const first = relay(port, id), second = relay(port, id);
+    first.ask({ ...small('S1', ['First', 'Second']), context, detail: [{ kind: 'text', text: longReport }] });
+    const p = await tab(`${base}/s/${id}`);
+    await measure(p, 1440);
+    if (await p.ev(rail)) {
+      await p.click('#fold');
+      await sleep(250);
+    }
+    await p.until(q1('S1'));
+    second.ask({ ...small('S2', ['First', 'Second']), context });
+    await p.until(q1('S2'));
+    const [outer, , absent] = await columns(p);
+    const questionWidth = await p.ev(`${q1('S1')}.getBoundingClientRect().width`);
+    check(`without reports the questions use the whole session area (${index + 1})`, !absent && close(questionWidth, outer.content),
+      JSON.stringify({ outer, questionWidth, absent }));
+    const field = `${q1(`S${index + 1}`)}.querySelector('.words')`;
+    await p.ev(`(() => { const e = ${field}; window.__answer = e; e.scrollIntoView({ block: 'center' }); e.focus({ preventScroll: true }); })()`);
+    await p.type('words I am still typing');
+    if (index === 0) await p.ev(`document.querySelector('#sess').scrollTop = 160`);
+    const top = await p.ev(`(() => { __answer.setSelectionRange(3, 3); return __answer.getBoundingClientRect().top; })()`);
+    const [beforeSplit] = await columns(p);
+    const opt = (i) => `(() => { const [a, b] = ${q1(`S${i}`)}.querySelectorAll('.opt'); return b.getBoundingClientRect().top >= a.getBoundingClientRect().bottom; })()`;
+    const wereSideBySide = !await p.ev(opt(index + 1));
+    first.report('## First for the split\n\n' + longReport);
+    await p.until(`!!document.querySelector('.reports article')`);
+    await sleep(150);
+    const [outerNow, leftNow, right] = await columns(p);
+    const focused = await p.ev(`(() => { const e = ${field}; return { same: e === window.__answer && e === document.activeElement,
+      caret: e.selectionStart, end: e.selectionEnd, top: e.getBoundingClientRect().top }; })()`);
+    check(`first report splits the open session and keeps answer ${index + 1} focused, its caret and top after options reflow`,
+      right?.x >= leftNow?.right && wereSideBySide && await p.ev(opt(index + 1)) && focused.same && focused.caret === 3 && focused.end === 3
+        && beforeSplit.scroll > 0 && top >= beforeSplit.y && top < beforeSplit.bottom && Math.abs(focused.top - top) <= 2,
+      JSON.stringify({ top, focused, wereSideBySide, beforeSplit, leftNow, right }));
+    if (!leftNow || !right || right.x < leftNow.right) continue;
+    if (index === 0) {
+      const editPosition = `({ height: __answer.offsetHeight, scroll: document.querySelector('.left').scrollTop })`;
+      const beforeEdit = await p.ev(editPosition);
+      await p.type('\nmore words'.repeat(8));
+      await sleep(150);
+      const edited = await p.ev(editPosition);
+      check('typing eight lines grows the sticky answer without pulling the left column back', beforeEdit.scroll > 0
+        && edited.height > beforeEdit.height && Math.abs(edited.scroll - beforeEdit.scroll) <= 2, JSON.stringify({ beforeEdit, edited }));
+      await p.ev(`document.querySelector('.left').scrollTop = ${leftNow.scroll}`);
+      const tall = leftNow.end > leftNow.height && right.end > right.height;
+      await wheel(p, '.left', 180);
+      await p.until(`document.querySelector('.left').scrollTop !== ${leftNow.scroll}`);
+      const [afterL, scrolledL, stillR] = await columns(p);
+      await wheel(p, '.reports', 180);
+      await p.until(`document.querySelector('.reports').scrollTop > ${right.scroll}`);
+      const [afterR, stillL, scrolledR] = await columns(p);
+      check('a wheel scrolls each desktop column by itself', tall && outerNow.scroll === 0 && afterL.scroll === 0 && afterR.scroll === 0
+        && scrolledL.scroll > leftNow.scroll && stillR.scroll === right.scroll && stillL.scroll === scrolledL.scroll && scrolledR.scroll > right.scroll,
+      JSON.stringify({ leftNow, right, scrolledL, stillR, stillL, scrolledR, outer: [outerNow.scroll, afterL.scroll, afterR.scroll] }));
+      check('questions stack labels over values on a 1440px desktop with its sidebar open', !await p.ev(rail) && await stackedSheet(p));
+      await p.click('#fold');
+      await sleep(250); // the rail animates its width
+      check('questions still stack labels over values with the sidebar folded', await p.ev(rail) && await stackedSheet(p));
+
+      await measure(p, 1920);
+      const table = '\n\n| Initial connection attempts | Connections reopened after a stall | Connections closed without a reply | Time to recover after the first timeout |\n|---|---|---|---|\n| 1200 | 6600 | 40 | 30 seconds |\n\n';
+      const labels = ['A', 'B', 'C', 'D'].map((name) => `${name}[${'M'.repeat(16)}]`);
+      first.report('## Wide report\n\n' + paragraph + table + fence('flowchart LR\n  ' + labels.join(' --> ')) + longReport);
+      await p.until(`!!document.querySelector('.reports article:first-of-type .diagram svg')`, 20000);
+      const [, , wide] = await columns(p);
+      const widths = await p.ev(`(() => { const a = document.querySelector('.reports article');
+        const p = a.querySelector('p'), ruler = document.createElement('span');
+        ruler.style.cssText = 'display:block;width:72ch'; p.append(ruler);
+        const measure = ruler.getBoundingClientRect().width; ruler.remove();
+        return { p: p.getBoundingClientRect().width, measure, table: a.querySelector('table').getBoundingClientRect().width }; })()`);
+      const svg = await p.ev(svgMeasure);
+      check('a wide report table and diagram box use the whole column', wide.content > widths.measure + 2
+        && close(widths.table, wide.content) && close(svg.box, wide.content), JSON.stringify({ wide, widths, svg }));
+      check('running text in a wide report stays at most 72ch', widths.p <= widths.measure + 1, JSON.stringify(widths));
+      check('a wide report diagram keeps its natural width and can scroll sideways', svg.natural > svg.client && svg.natural < svg.client * 1.25
+        && close(svg.width, svg.natural) && svg.scroll > svg.client, JSON.stringify(svg));
+
+      const diagramBox = '.reports article:first-of-type .diagram';
+      await p.ev(`document.querySelector('${diagramBox}').scrollIntoView({ block: 'center' })`);
+      const horizontal = `['#sess', '.left', '.reports', '${diagramBox}'].map(sel => { const e = document.querySelector(sel); return [e.scrollLeft, e.scrollTop]; })`;
+      const beforeWheel = await p.ev(horizontal);
+      await wheel(p, diagramBox, 0, 150);
+      await p.until(`document.querySelector('${diagramBox}').scrollLeft > ${beforeWheel[3][0]}`);
+      const afterWheel = await p.ev(horizontal);
+      check('a horizontal wheel scrolls only the wide report diagram', afterWheel[3][0] > beforeWheel[3][0]
+        && afterWheel[3][1] === beforeWheel[3][1] && JSON.stringify(afterWheel.slice(0, 3)) === JSON.stringify(beforeWheel.slice(0, 3)),
+        JSON.stringify({ beforeWheel, afterWheel }));
+
+      const secondReport = await p.ev(`document.querySelector('.reports article:nth-of-type(2)').dataset.time`);
+      const anchor = `document.querySelector('.reports article[data-time="${secondReport}"]')`;
+      const anchorTop = await p.ev(`(() => { const e = ${anchor}, box = e.closest('.reports');
+        box.scrollTop += e.getBoundingClientRect().top - box.getBoundingClientRect().top; return e.getBoundingClientRect().top; })()`);
+      await sleep(100); // settle the scroll so Chromium can pick an anchor
+      first.report('## New above the anchor\n\n' + longReport);
+      await p.until(`document.querySelectorAll('.reports article').length === 3`);
+      const anchored = await p.ev(`${anchor}.getBoundingClientRect().top`);
+      check('a report at the top of the reports column stays there when another arrives', close(anchorTop, wide.y)
+        && Math.abs(anchorTop - anchored) <= 2, `${anchorTop} -> ${anchored}; column top ${wide.y}`);
+
+      for (const action of ['resizing', 'folding the sidebar']) {
+        await measure(p, 1280);
+        if (await p.ev(rail)) await p.click('#fold');
+        await sleep(250);
+        await p.ev(`document.querySelector('#sess').scrollTop = 250`);
+        const [one, before, below] = await columns(p);
+        if (action === 'resizing') await measure(p, 1440);
+        else await p.click('#fold');
+        await sleep(250);
+        const [, left, right] = await columns(p);
+        check(`${action} into the split starts the questions at the top`, below.y >= before.bottom && one.scroll > 0
+          && right.x >= left.right && left.scroll === 0, JSON.stringify({ before, below, one, left, right }));
+      }
+    } else {
+      const goal = await p.ev(`${q1('S1')}.offsetHeight / 3`);
+      await wheel(p, '.left', goal - leftNow.scroll);
+      await p.until(`document.querySelector('.left').scrollTop < ${leftNow.scroll}`);
+      const [, scrolled] = await columns(p);
+      const growth = await p.ev(`(() => { const q = ${q1('S1')}, h = q.offsetHeight;
+        q.querySelector('details').open = true; return q.offsetHeight - h; })()`);
+      await sleep(150);
+      const [, later] = await columns(p);
+      check('after a wheel scroll, growing the first question does not pull the left column back', scrolled.scroll < leftNow.scroll
+        && growth > 100 && close(later.scroll, scrolled.scroll), `${leftNow.scroll} -> ${scrolled.scroll} -> ${later.scroll}, grew ${growth}`);
+    }
+  }
+
+  const sticky = relay(port, 'split-sticky');
+  const st = await tab(`${base}/s/split-sticky`);
+  await measure(st, 1440);
+  if (await st.ev(rail)) await st.click('#fold');
+  sticky.ask({ ...small('Sticky', ['First', 'Second']), context: [{ kind: 'text',
+    text: Array.from({ length: 50 }, (_, i) => `- Line ${i + 1} stays in view`).join('\n') }] });
+  await st.until(q1('Sticky'));
+  await st.ev(`window.__answer = document.querySelector('.words'); __answer.focus({ preventScroll: true })`);
+  await st.type('My draft');
+  await st.ev(`__answer.setSelectionRange(3, 3); document.querySelector('#sess').scrollTop = 300`);
+  const stickyPosition = (scroller) => st.ev(`(() => {
+    const box = document.querySelector('${scroller}'), field = box.querySelector('.words'), bounds = box.getBoundingClientRect();
+    return { scroll: box.scrollTop, top: bounds.top, bottom: bounds.bottom,
+      heading: box.querySelector('.q h1').getBoundingClientRect().top, form: field.closest('.answer').getBoundingClientRect().bottom,
+      same: field === window.__answer && field === document.activeElement, caret: field.selectionStart, end: field.selectionEnd };
+  })()`);
+  const beforeSticky = await stickyPosition('#sess');
+  sticky.report('First report beside a stuck answer');
+  await st.until(`!!document.querySelector('.reports article')`);
+  await sleep(150);
+  const afterSticky = await stickyPosition('.left');
+  const [, stickyLeft, stickyRight] = await columns(st);
+  check('a first report beside a stuck answer keeps the question heading, focused field and caret',
+    beforeSticky.scroll === 300 && beforeSticky.heading < beforeSticky.top && close(beforeSticky.form, beforeSticky.bottom)
+      && beforeSticky.same && beforeSticky.caret === 3 && beforeSticky.end === 3 && stickyRight?.x >= stickyLeft.right
+      && close(afterSticky.form, afterSticky.bottom) && Math.abs(afterSticky.heading - beforeSticky.heading) <= 2
+      && afterSticky.same && afterSticky.caret === 3 && afterSticky.end === 3,
+    JSON.stringify({ beforeSticky, afterSticky }));
+  await st.send('Page.navigate', { url: 'about:blank' });
+
+  // Hold the two real EventSource messages, then deliver them in one task so a frame cannot run between them.
+  const adjacent = relay(port, 'split-adjacent'), other = relay(port, 'split-unrelated');
+  const ap = await tab(`${base}/s/split-adjacent`);
+  await ap.send('Page.enable');
+  await ap.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    window.__batch = [];
+    window.EventSource = class extends EventSource {
+      addEventListener(type, listener) {
+        return super.addEventListener(type, type !== 'sessions' ? listener : (e) => {
+          if (window.__hold) __batch.push({ data: JSON.parse(e.data), deliver: () => listener(e) });
+          else listener(e);
+        });
+      }
+    };
+  ` });
+  await ap.send('Page.reload');
+  await measure(ap, 1440);
+  await ap.until(`window.__batch && document.querySelector('#sess > .split')`);
+  if (await ap.ev(rail)) await ap.click('#fold');
+  adjacent.ask({ ...small('A1', ['First', 'Second']), context });
+  await ap.until(q1('A1'));
+  relay(port, 'split-adjacent').ask({ ...small('A2', ['First', 'Second']), context });
+  await ap.until(q1('A2'));
+  const answer = `${q1('A2')}.querySelector('.words')`;
+  await ap.ev(`window.__answer = ${answer}; __answer.scrollIntoView({ block: 'center' }); __answer.focus({ preventScroll: true })`);
+  await ap.type('words I am still typing');
+  const answerTop = await ap.ev(`__answer.setSelectionRange(3, 3); window.__hold = true; __answer.getBoundingClientRect().top`);
+  const own = `b.data.session.reports.length === 1`;
+  const unrelated = `b.data.sessions.some(s => s.session === 'split-unrelated' && s.time > 0)`;
+  adjacent.report('## First beside my answer\n\n' + longReport);
+  await ap.until(`__batch.some(b => ${own} && !(${unrelated}))`);
+  other.report('A report in an unrelated session');
+  await ap.until(`__batch.some(b => ${own} && ${unrelated})`);
+  const beforeReflow = await ap.ev(`(() => {
+    const first = __batch.find(b => ${own} && !(${unrelated})), later = __batch.find(b => ${own} && ${unrelated});
+    window.__hold = false;
+    if (!first || !later) return false;
+    first.deliver();
+    const [a, b] = ${q1('A2')}.querySelectorAll('.opt');
+    const notRestacked = a.getBoundingClientRect().top === b.getBoundingClientRect().top;
+    later.deliver();
+    return !!document.querySelector('.reports') && notRestacked;
+  })()`);
+  await sleep(150);
+  const adjacentAnswer = await ap.ev(`({ focused: document.activeElement === __answer, caret: __answer.selectionStart,
+    end: __answer.selectionEnd, top: __answer.getBoundingClientRect().top })`);
+  check('an unrelated sessions event before restacking preserves the first-report answer and caret', beforeReflow
+    && adjacentAnswer.focused && adjacentAnswer.caret === 3 && adjacentAnswer.end === 3 && Math.abs(adjacentAnswer.top - answerTop) <= 2,
+    JSON.stringify({ beforeReflow, answerTop, adjacentAnswer }));
+  await ap.send('Page.navigate', { url: 'about:blank' }); // free a localhost connection for Mermaid below
+
+  let live, reconnecting = false;
+  const proxy = http.createServer((req, res) => {
+    const forwarded = http.request(new URL(req.url, base), { method: req.method, headers: { ...req.headers, host: new URL(base).host } }, (upstream) => {
+      res.writeHead(upstream.statusCode, upstream.headers);
+      if (req.url !== '/api/s/split-reconnect/events') return upstream.pipe(res);
+      live = res;
+      if (!reconnecting) return upstream.pipe(res);
+      let buf = '', ready = false;
+      upstream.setEncoding('utf8').on('data', (chunk) => {
+        if (ready) return res.write(chunk);
+        buf += chunk;
+        for (let i; (i = buf.indexOf('\n\n')) >= 0;) {
+          const frame = buf.slice(0, i + 2);
+          buf = buf.slice(i + 2);
+          const prefix = 'event: sessions\ndata: ';
+          if (!frame.startsWith(prefix)) { res.write(frame); continue; }
+          const { session } = JSON.parse(frame.slice(prefix.length));
+          if (session.reports.length && session.sitting.some(e => e.id === 'R3' && e.status === 'cancelled')) {
+            ready = true;
+            return res.write(frame + buf);
+          }
+        }
+      });
+    });
+    forwarded.on('error', () => res.destroy());
+    res.on('close', () => forwarded.destroy());
+    req.pipe(forwarded);
+  });
+  await new Promise((done) => proxy.listen(0, '127.0.0.1', done));
+  const rp = await tab(`http://127.0.0.1:${proxy.address().port}/s/split-reconnect`);
+  await measure(rp, 1440);
+  if (await rp.ev(rail)) await rp.click('#fold');
+  const closing = relay(port, 'split-reconnect');
+  const cellText = 'A line of evidence and a result. '.repeat(15);
+  for (const id of ['R1', 'R2']) {
+    const q = small(id, ['First', 'Second']);
+    q.options.forEach(o => Object.assign(o, { get: cellText, cost: cellText, undo: cellText }));
+    relay(port, 'split-reconnect').ask(q);
+    await rp.until(q1(id));
+  }
+  const closingAsk = closing.ask(small('R3', ['First', 'Second']));
+  await rp.until(q1('R3'));
+  await rp.ev(`window.__answer = ${q1('R3')}.querySelector('.words'); __answer.scrollIntoView({ block: 'center' }); __answer.focus({ preventScroll: true })`);
+  await rp.type('my unsent answer');
+  const beforeReconnect = await rp.ev(`document.querySelector('#sess').scrollTop = 1552;
+    ({ scroll: document.querySelector('#sess').scrollTop, focused: document.activeElement === __answer, top: __answer.getBoundingClientRect().top,
+      bottom: document.querySelector('#sess').getBoundingClientRect().bottom })`);
+  reconnecting = true;
+  live.destroy();
+  const lost = await rp.until(`document.querySelector('#status').dataset.state === 'offline'`) >= 0;
+  closing.cancel(closingAsk);
+  closing.report('## First while the page is away\n\n' + longReport);
+  const snapshot = await rp.until(`!!document.querySelector('.reports') && !!document.querySelector('.sit[data-id="R3"][data-status="cancelled"]')`, 6000) >= 0;
+  await sleep(150);
+  const [, carried] = await columns(rp);
+  const draft = await rp.ev(`document.querySelector('.unsent pre')?.textContent`);
+  check('reconnecting with a first report and a closed answer keeps the draft and the left offset after restacking', lost && snapshot
+    && beforeReconnect.focused && beforeReconnect.top < beforeReconnect.bottom && beforeReconnect.scroll > 0 && draft === 'my unsent answer'
+    && carried.end - carried.height > beforeReconnect.scroll && Math.abs(carried.scroll - beforeReconnect.scroll) <= 2,
+    JSON.stringify({ lost, snapshot, beforeReconnect, carried, draft }));
+  proxy.close();
+  live.destroy();
+
+  const resize = relay(port, 'split-resize');
+  resize.ask(small('Width', ['First', 'Second']));
+  const dp = await tab(`${base}/s/split-resize`);
+  await measure(dp, 1719);
+  if (await dp.ev(rail)) await dp.click('#fold');
+  await dp.until(q1('Width'));
+  const wideLabels = [...'ABCDEF'].map(name => `${name}[${'M'.repeat(16)}]`);
+  resize.report(`## A wide diagram\n\n[Older reference](${base}/s/split-resize)\n\n` + fence('flowchart LR\n  ' + wideLabels.join(' --> ')));
+  await dp.until(`!!document.querySelector('.reports .diagram svg')`, 20000);
+  await dp.ev(`window.__diagram = document.querySelector('.reports .diagram'); __diagram.style.height = '100px'`);
+  await sleep(150);
+  const splitSvg = await dp.ev(svgMeasure);
+  const [, splitLeft, splitRight] = await columns(dp);
+  await measure(dp, 1100);
+  await sleep(150);
+  const stackedSvg = await dp.ev(svgMeasure);
+  const [, stackedLeft, stackedRight] = await columns(dp);
+  const sameBox = await dp.ev(`document.querySelector('.reports .diagram') === window.__diagram`);
+  check('a report diagram adopts stacked sizing without a reload or a change in either box dimension', sameBox
+    && splitRight.x >= splitLeft.right && stackedRight.y >= stackedLeft.bottom && close(splitSvg.natural, splitSvg.width)
+    && close(splitSvg.box, stackedSvg.box) && close(splitSvg.height, stackedSvg.height) && stackedSvg.width < splitSvg.width - 2
+    && close(stackedSvg.width, Math.max(stackedSvg.natural * 0.8, stackedSvg.client)), JSON.stringify({ splitSvg, stackedSvg, sameBox }));
+
+  await measure(dp, 1440);
+  resize.report(longReport); // newest has no links; the older link makes Chromium skip an implicit tab stop
+  await dp.until(`document.querySelectorAll('.reports article').length === 2`);
+  await dp.ev(`${q1('Width')}.querySelector('button.primary').focus()`);
+  await dp.key('Tab');
+  const tabbed = await dp.ev(`document.activeElement === document.querySelector('.reports[aria-label="Reports"]')`);
+  const [outerKey, leftKey, reportKey] = await columns(dp);
+  await dp.key('PageDown');
+  await dp.until(`document.querySelector('.reports').scrollTop > ${reportKey.scroll}`);
+  await sleep(150);
+  const [outerPage, leftPage, reportPage] = await columns(dp);
+  check('Tab reaches the labeled Reports pane and PageDown scrolls only that pane', tabbed && reportPage.scroll > reportKey.scroll
+    && outerPage.scroll === outerKey.scroll && leftPage.scroll === leftKey.scroll,
+    JSON.stringify({ tabbed, outer: [outerKey.scroll, outerPage.scroll], left: [leftKey.scroll, leftPage.scroll], reports: [reportKey.scroll, reportPage.scroll] }));
+
+  // The phone has no wide table or overflowing session strip of its own.
+  const phoneDir = fs.mkdtempSync(path.join(dir, 'phone-'));
+  const phoneFile = path.join(phoneDir, 'board.json');
+  fs.writeFileSync(phoneFile, JSON.stringify(board(['A'])));
+  const phonePort = 4331;
+  const url = await server(phoneFile, phonePort, false, { ...env, XDG_CONFIG_HOME: phoneDir });
+  const phone = relay(phonePort, 'split-phone', phoneDir);
+  const mp = await tab(`${new URL(url).origin}/s/split-phone`);
+  await measure(mp, 390, 844);
+  phone.ask(small('Mobile', ['First', 'Second']));
+  await mp.until(q1('Mobile'));
+  phone.report('## On a phone\n\n' + graph(20));
+  await mp.until(`!!document.querySelector('.reports .diagram svg')`, 20000);
+  const [, , below] = await columns(mp);
+  const above = await mp.ev(`document.querySelector('.sitting').getBoundingClientRect().bottom`);
+  const mobile = await mp.ev(svgMeasure), clips = await mp.ev(CLIPS);
+  check('a phone still stacks reports below questions, with no horizontal clipping', below.y >= above && clips.length === 0,
+    JSON.stringify({ above, below, clips }));
+  check('Sitting and Reports keep their 32px gap on a phone', below.y - above === 32, `gap=${below.y - above}px`);
+  check('a report diagram on a phone still shrinks to its box', mobile.natural > mobile.client && mobile.natural < mobile.client * 1.25
+    && close(mobile.width, mobile.client), JSON.stringify(mobile));
 }
 
 // --- the sidebar lists projects; a project opens on a tab bar -----------------

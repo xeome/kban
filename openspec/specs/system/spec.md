@@ -53,3 +53,12 @@ A removal the hub cannot write SHALL leave the registry as it was, and the brows
 - **WHEN** the folder holding `~/.config/kban/boards` is read-only and the user removes `/p/TODO.json`
 - **THEN** the registry keeps its lines
 - **AND** the browser shows the error and keeps the row
+
+### Requirement: The browser lays out a session page
+
+The browser SHALL lay out a session page from the session stream it already receives; the hub serves no layout state.
+
+#### Scenario: Receiving the first report on a desktop
+
+- **WHEN** a session's first report arrives on its open page at a 1440px window
+- **THEN** the page shows questions left and reports right without a reload
