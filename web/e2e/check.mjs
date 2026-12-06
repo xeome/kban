@@ -138,6 +138,36 @@ const run = (name) => !only || (only === name && (ran = true));
 const pages = async () => (await (await fetch('http://127.0.0.1:9339/json/list')).json()).filter((t) => t.type === 'page').length;
 const shown = (sel) => `!!document.querySelector(${JSON.stringify(sel)})?.checkVisibility({ opacityProperty: true })`;
 const notesView = '#card label[for=card-notes]';
+const viewerOpen = `!!document.querySelector('#viewer[open]')`;
+const viewerSVG = '#viewer .diagram > svg';
+async function activateButton(p, key = 'Enter') {
+  const enter = key === 'Enter';
+  const event = { key, code: enter ? 'Enter' : 'Space', windowsVirtualKeyCode: enter ? 13 : 32 };
+  await p.send('Input.dispatchKeyEvent', { type: 'keyDown', ...event, text: enter ? '\r' : ' ' });
+  await p.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+}
+const clickGroups = (p, sel) => p.ev(`document.querySelectorAll('${sel} svg g').forEach((g) => g.dispatchEvent(new MouseEvent('click', { bubbles: true })))`);
+async function closeViewer(p) {
+  await p.click('#viewer-close');
+  return await p.until(`!${viewerOpen}`) >= 0;
+}
+async function withDiagramCopies(p, sel, inspect) {
+  const count = await p.ev(`document.querySelectorAll('${sel}').length`);
+  const failed = [];
+  for (let i = 0; i < count; i++) {
+    if (!await p.ev(`!!document.querySelector('#viewer')`)) { failed.push('no viewer'); break; }
+    await p.ev(`document.querySelectorAll('${sel}')[${i}].dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
+    if (!await p.ev(viewerOpen)) { failed.push(`diagram ${i + 1} did not open`); continue; }
+    await p.until(`document.querySelector('${viewerSVG}, #viewer .diagram > pre')`, 20000);
+    if (await p.ev(`!!document.querySelector('${viewerSVG}')`)) {
+      await clickGroups(p, '#viewer .diagram');
+      await sleep(150); // give the browser a chance to issue an image or CSS request
+      await inspect();
+    } else failed.push(`diagram ${i + 1} did not draw`);
+    if (!await closeViewer(p)) { failed.push(`diagram ${i + 1} did not close`); break; }
+  }
+  return { count, failed };
+}
 
 // --- open, step, close ---------------------------------------------------
 if (run('d1')) {
@@ -702,6 +732,7 @@ const small = (id, labels, hard = false) => ({ id, task: 'questions in the hub',
   options: labels.map((label) => ({ label, get: 'g', cost: 'c', undo: 'u' })) });
 const q1 = (id) => `document.querySelector('.q[data-q="${id}"]')`;
 const allDrawn = `[...document.querySelectorAll('.blk[data-kind=diagram]')].every((d) => d.querySelector('svg'))`;
+const drawnQuestionDiagrams = (n) => `document.querySelectorAll('.blk[data-kind=diagram] .diagram > svg').length === ${n}`;
 const CLIPS = `[...document.querySelectorAll('.panel, .panel *')].filter((e) => !e.closest('.scroll, svg') && e.clientWidth > 0 && e.clientHeight > 0
   && e.scrollWidth > e.clientWidth + 1).map((e) => (e.className || e.tagName) + ' ' + e.scrollWidth + '>' + e.clientWidth)`;
 // A settled page stays still: a class or style change after layout means two rules feed each other.
@@ -746,7 +777,8 @@ if (run('ask')) {
 
   const p = await tab(`${base}/s/sess-1`);
   await p.until(q1('D1'));
-  await p.until(allDrawn, 20000);
+  const drawn = await p.until(`${allDrawn} && ${drawnQuestionDiagrams(4)}`, 20000);
+  check('all four question diagrams draw an SVG in their box', drawn >= 0);
   const missing = await p.ev(`(() => { const want = ${JSON.stringify([
     ['context[0]', 'Filters apply live'], ['context[1]', 'if (a < b && c) open();'], ['context[2]', '2026-10-05'], ['detail[2]', 'median'],
     ['rows[0].cells[2]', '-'], ['options[1].cost', 'c'], ['detail[0]', '+b'], ['detail[1]', ''],
@@ -785,14 +817,14 @@ if (run('ask')) {
     new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => n.querySelector?.('svg') && __onBody.push(n.id || n.tagName)))).observe(document.body, { childList: true }));` })).result;
   await p.send('Page.reload');
   await p.until(q1('D1'), 5000);
-  await p.until(allDrawn, 20000);
+  await p.until(`${allDrawn} && ${drawnQuestionDiagrams(4)}`, 20000);
   const onBody = await p.ev('window.__onBody');
   check('no diagram is drawn in a box mounted on body', onBody.length === 0, JSON.stringify(onBody));
   await p.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
   await p.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await p.send('Page.reload');
   await p.until(q1('D1'), 5000);
-  await p.until(allDrawn, 20000);
+  await p.until(`${allDrawn} && ${drawnQuestionDiagrams(4)}`, 20000);
   await p.ev(`document.querySelectorAll('details').forEach((d) => d.open = true)`);
   await sleep(500);
   const clips = await p.ev(CLIPS);
@@ -818,6 +850,25 @@ if (run('ask')) {
 
   const show = async (q) => { const id = r.ask(q); await p.until(`${q1(q.id)} && ${q1(q.id)}.querySelector('.opt')`, 5000); await sleep(100); return id; };
   const pressed = (id) => p.ev(`[...${q1(id)}.querySelectorAll('.opt')].findIndex((o) => o.getAttribute('aria-checked') === 'true')`);
+  rid = await show({ ...small('Effect', ['Keep A', 'Inspect B']), rows: [{ label: 'Flow', cells: ['A', 'B'].map((label) =>
+    ({ kind: 'diagram', mermaid: `flowchart LR\n  ${label}[answer] --> C[model]` })) }] });
+  const optionB = '.opt[data-i="1"]';
+  await p.until(`!!document.querySelector('${optionB} .diagram > svg')`, 20000);
+  const selected = `document.querySelector('.opt[aria-checked=true]')?.dataset.i`;
+  for (const name of ['click', 'Enter', 'Space']) {
+    await p.click('.opt[data-i="0"] .ch');
+    const before = await p.ev(selected);
+    if (name === 'click') await p.click(`${optionB} .diagram`);
+    else {
+      await p.ev(`document.querySelector('${optionB} .expand').focus()`);
+      await activateButton(p, name === 'Enter' ? 'Enter' : ' ');
+    }
+    const after = await p.ev(`({ open: ${viewerOpen}, selected: ${selected} })`);
+    check(`${name} opens option B's diagram without changing the selected option A`, before === '0' && after.open && after.selected === '0', JSON.stringify({ before, ...after }));
+    if (after.open) await closeViewer(p);
+  }
+  r.cancel(rid);
+  await p.until(`!${q1('Effect')}`);
   rid = await show(small('K1', ['North', 'South', 'East']));
   await p.ev(`${q1('K1')}.querySelector('[data-ask]').click()`);
   a = await r.reply(rid);
@@ -878,6 +929,7 @@ if (run('ask')) {
       && !await p.ev(`/ended|gone/i.test(document.querySelector('#sess').textContent)`));
   const never = await tab(`${base}/s/never-seen`);
   check('a session never seen shows as waiting', await never.until(`document.querySelector('#sess .msg h2')?.textContent === 'No question open.'`) >= 0);
+  for (const done of [board, p, never]) await done.send('Page.navigate', { url: 'about:blank' });
 
   let hits = 0;
   const detector = http.createServer((req, res) => { hits++; res.end(); });
@@ -900,16 +952,24 @@ if (run('ask')) {
   rid = r2.ask(hostile);
   const hp = await tab(`${base}/s/hostile`);
   if (await hp.until(q1('H1'), 5000) < 0) throw new Error(`the hostile question was refused: ${JSON.stringify(await r2.reply(rid, 1))}`);
-  await hp.until(allDrawn, 20000);
+  await hp.until(`${allDrawn} && ${drawnQuestionDiagrams(5)}`, 20000);
   await hp.ev(`document.querySelectorAll('details').forEach((d) => d.open = true)`);
-  await hp.ev(`document.querySelectorAll('.blk[data-kind=diagram] svg g').forEach((g) => g.dispatchEvent(new MouseEvent('click', { bubbles: true })))`);
+  const inspect = async (copy = false) => {
+    const safe = await hp.ev(`({ x: window.__x, onerror: document.querySelectorAll('[onerror]').length, img: document.querySelectorAll('#sess img, #side img${copy ? ', #viewer img' : ''}').length,
+      js: document.querySelectorAll('a[href^="javascript" i]').length, text: document.querySelector('.q h1').textContent.includes('onerror') })`);
+    check(copy ? 'a hostile question diagram copy renders as text: nothing runs, loads or links to javascript:'
+      : 'a hostile question renders its HTML as text: nothing runs, loads or links to javascript:',
+      safe.x === undefined && safe.onerror === 0 && safe.img === 0 && safe.js === 0 && safe.text && hits === 0, `${JSON.stringify(safe)} detector hits=${hits}`);
+  };
+  await clickGroups(hp, '.blk[data-kind=diagram]');
   await sleep(1500);
-  const safe = JSON.parse(await hp.ev(`JSON.stringify({ x: window.__x, onerror: document.querySelectorAll('[onerror]').length, img: document.querySelectorAll('#sess img, #side img').length,
-    js: document.querySelectorAll('a[href^="javascript" i]').length, text: document.querySelector('.q h1').textContent.includes('onerror') })`));
-  check('a hostile question renders its HTML as text: nothing runs, loads or links to javascript:',
-    safe.x === undefined && safe.onerror === 0 && safe.img === 0 && safe.js === 0 && safe.text && hits === 0, `${JSON.stringify(safe)} detector hits=${hits}`);
+  await inspect();
+  if (await hp.ev(viewerOpen)) await closeViewer(hp);
+  const copies = await withDiagramCopies(hp, '.blk[data-kind=diagram] .diagram > svg', () => inspect(true));
+  check('all five question diagrams open a drawn copy', copies.count === 5 && !copies.failed.length, JSON.stringify(copies));
   r2.cancel(rid);
   detector.close();
+  await hp.send('Page.navigate', { url: 'about:blank' });
 }
 
 // --- two relays of one session ask the same id --------------------------------
@@ -955,10 +1015,178 @@ if (run('ask2')) {
     `${res.status} ${JSON.stringify(ans)}`);
 }
 
+async function checkReportViewer(sp, r, fence) {
+  await sp.send('Page.bringToFront');
+  const media = (value) => sp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] });
+  await media('dark');
+  const wideFlow = 'flowchart LR\n  ' + Array.from({ length: 40 }, (_, i) => `N${i}[Stage ${i + 1}]`).join(' --> ');
+  r.report(fence(wideFlow) + fence('flowchart LR\n  A --> B') + fence('flowchart broken'));
+  const reportBox = '.reports article:first-of-type .diagram';
+  const boxes = `document.querySelectorAll('${reportBox}')`;
+  await sp.until(`${boxes}.length === 3 && ${boxes}[0].querySelector('svg') && ${boxes}[1].querySelector('svg') && ${boxes}[2].querySelector('pre')`, 20000);
+  const shape = () => sp.ev(`(() => {
+    const svg = document.querySelector('${viewerSVG}'); if (!svg) return null;
+    const { x, y, right, bottom, width, height } = svg.getBoundingClientRect();
+    const { width: w, height: h } = document.querySelector('#viewer').getBoundingClientRect();
+    const scale = new DOMMatrix(getComputedStyle(document.querySelector('#viewer .stage')).transform).a;
+    return { x, y, right, bottom, width, height, w, h, scale, natural: svg.viewBox.baseVal.width };
+  })()`);
+  const svgReady = () => sp.until(`!!document.querySelector('${viewerSVG}')`, 3000);
+  const fill = (sel) => sp.ev(`(() => { const node = document.querySelector('${sel} .node rect'); return node && getComputedStyle(node).fill; })()`);
+  const point = (sel) => sp.ev(`(() => { const e = document.querySelector('${sel}'); if (!e) return null;
+    const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+  const near = (a, b, px = 1) => Math.abs(a - b) <= px;
+  const samePosition = (a, b) => a && b && near(a.x, b.x) && near(a.y, b.y) && near(a.scale, b.scale, .00001);
+  const mouse = (type, x, y, extra) => sp.send('Input.dispatchMouseEvent', { type, x, y, ...extra });
+  const dragViewer = async () => {
+    await mouse('mousePressed', 250, 250, { button: 'left', buttons: 1, clickCount: 1 });
+    await mouse('mouseMoved', 310, 285, { buttons: 1 });
+    await mouse('mouseReleased', 310, 285, { button: 'left', clickCount: 1 });
+  };
+
+  await sp.ev(`history.replaceState({ before: 1 }, '')`);
+  const foldBefore = await sp.ev(`document.querySelector('#fold').getAttribute('aria-expanded')`);
+  await sp.click(reportBox);
+  if (await sp.ev(viewerOpen)) await svgReady();
+  const fit = await shape();
+  const inlineFill = await fill(`${reportBox} > svg`);
+  const viewerFill = await fill(viewerSVG);
+  check('click opens a wide report diagram at full natural width scaled to fit the screen', fit?.natural > fit?.w
+    && near(fit.width, fit.natural * fit.scale) && fit.x >= -1 && fit.y >= -1 && fit.right <= fit.w + 1 && fit.bottom <= fit.h + 1
+    && (near(fit.width, fit.w, 2) || near(fit.height, fit.h, 2)) && inlineFill && inlineFill === viewerFill, JSON.stringify({ fit, inlineFill, viewerFill }));
+  await sp.key('[');
+  check('viewer keys do not fold the session sidebar', await sp.ev(viewerOpen) && await sp.ev(`document.querySelector('#fold').getAttribute('aria-expanded')`) === foldBefore);
+
+  const label = `${viewerSVG} .node .label`;
+  const anchorPoint = await point(label);
+  const zoomWheel = (deltaY) => mouse('mouseWheel', ...anchorPoint, { deltaX: 0, deltaY });
+  if (anchorPoint) await zoomWheel(-160);
+  const zoom = await shape(), afterPoint = await point(label);
+  check('wheel zooms with the label still under the pointer', zoom?.scale > fit?.scale
+    && afterPoint && anchorPoint.every((coord, i) => near(coord, afterPoint[i], 2)), JSON.stringify({ anchorPoint, afterPoint }));
+  if (anchorPoint) await zoomWheel(10000);
+  check('zooming far out stops at half the opening scale', fit && near((await shape())?.scale, fit.scale / 2, .00001));
+  if (anchorPoint) await zoomWheel(-10000);
+  const max = await shape();
+  check('zooming far in stops at eight times natural size', near(max?.scale, 8, .00001));
+  if (fit) await dragViewer();
+  const dragged = await shape();
+  check('mouse drag moves the SVG by the drag delta', near(dragged?.x - max?.x, 60) && near(dragged?.y - max?.y, 35));
+  await sp.key('0');
+  const zero = await shape();
+  check('0 resets the fit', samePosition(fit, zero));
+  await sp.key('+');
+  const plus = await shape();
+  await sp.key('ArrowRight');
+  const arrow = await shape();
+  check('+ zooms and an arrow pans', plus?.scale > zero?.scale && arrow?.scale === plus?.scale && !near(arrow?.x, plus?.x));
+  if (fit) {
+    await dragViewer();
+    for (const clickCount of [1, 2]) for (const type of ['mousePressed', 'mouseReleased']) await mouse(type, 240, 240, { button: 'left', clickCount });
+  }
+  check('double-click fits the diagram again', samePosition(fit, await shape()));
+  await sp.key('+');
+  const themed = await shape();
+  await media('light');
+  const color = await sp.until(`(() => { const node = document.querySelector('${viewerSVG} .node rect'); return node && getComputedStyle(node).fill === 'rgb(255, 255, 255)'; })()`, fit ? 5000 : 0);
+  check('the viewer redraws in the new theme without losing zoom or pan', color >= 0 && viewerFill !== 'rgb(255, 255, 255)' && samePosition(themed, await shape()));
+  await media('');
+  await sp.key('Escape');
+  await sp.until(`!${viewerOpen}`);
+  const focus = `document.activeElement.matches('.expand') && document.activeElement.parentElement.contains(${boxes}[0])`;
+  check('Escape closes, restores the prior history entry and returns focus to the source expand button', fit
+    && await sp.ev(`!${viewerOpen} && history.state?.before === 1 && ${focus}`));
+
+  await sp.ev(`${boxes}[2]?.click()`);
+  check('a failed diagram shows its source instead of opening the viewer', await sp.ev(`!${viewerOpen} && !!${boxes}[2]?.querySelector('pre')`));
+  const nextExpand = `document.activeElement.matches('.expand') && document.activeElement.parentElement.contains(${boxes}[1])`;
+  if (await sp.ev(focus)) {
+    await sp.key('Tab');
+    // Chromium can tab to a scrollable diagram before its expand button.
+    if (await sp.ev(`document.activeElement === ${boxes}[1]`)) await sp.key('Tab');
+  }
+  const tabbed = await sp.ev(nextExpand);
+  if (tabbed) await activateButton(sp);
+  if (await sp.ev(viewerOpen)) await svgReady();
+  const smallFit = await shape();
+  check('Tab reaches the next expand button and Enter opens its small diagram at 2x', tabbed && near(smallFit?.width, 2 * smallFit?.natural),
+    JSON.stringify({ tabbed, smallFit, active: await sp.ev('document.activeElement.outerHTML.slice(0, 240)') }));
+  if (await sp.ev(viewerOpen)) await sp.ev('history.back()');
+  await sp.until(`!${viewerOpen}`);
+  check('browser Back closes the viewer', smallFit && await sp.ev(`!${viewerOpen} && history.state?.before === 1`));
+
+  await sp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await sp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 });
+  const tap = (type, coords = []) => sp.send('Input.dispatchTouchEvent', { type, touchPoints: coords.map(([x, y], id) => ({ x, y, id })) });
+  const touch = async (xy) => { await tap('touchStart', [xy]); await sleep(75); await tap('touchEnd'); };
+  const bigExpand = `${reportBox} + .expand`;
+  await sp.ev(`document.querySelector('${reportBox}').scrollIntoView({ block: 'center' }); window.__wheels = 0;
+    document.querySelector('#viewer')?.addEventListener('wheel', () => __wheels++);`);
+  const touchOpener = await point(bigExpand);
+  const mobilePage = `(() => { const a = document.querySelector('.reports article'); return [a.dataset.time, a.getBoundingClientRect().top]; })()`;
+  const beforeTap = await sp.ev(mobilePage);
+  const touchVisible = await sp.ev(shown(bigExpand));
+  if (touchOpener) await touch(touchOpener);
+  if (await sp.ev(viewerOpen)) await svgReady();
+  const firstTap = await shape();
+  check('on a phone the expand button is visible without hover and a tap opens the viewer', touchVisible && firstTap?.w === 390 && firstTap?.h === 844);
+  const touchClose = firstTap && await point('#viewer-close');
+  if (touchClose) await touch(touchClose);
+  const closed = await sp.until(`!${viewerOpen}`) >= 0;
+  const afterTap = await sp.ev(mobilePage);
+  check('a tap closes the viewer and returns to the same report position', touchClose && closed
+    && afterTap[0] === beforeTap[0] && near(afterTap[1], beforeTap[1]), JSON.stringify({ touchClose, closed, beforeTap, afterTap }));
+  if (closed && touchOpener) {
+    await touch(touchOpener);
+    if (await sp.ev(viewerOpen)) await svgReady();
+  }
+  const phone = await shape();
+  const [midX, midY] = [160, 416];
+  if (phone) {
+    await tap('touchStart', [[midX - 50, midY], [midX + 50, midY]]);
+    await tap('touchMove', [[midX - 100, midY], [midX + 100, midY]]);
+    await tap('touchEnd');
+  }
+  const pinched = await shape();
+  const ratio = pinched?.scale / phone?.scale;
+  const afterX = pinched?.x + (midX - phone?.x) * ratio, afterY = pinched?.y + (midY - phone?.y) * ratio;
+  check('two touch points pinch to zoom around the off-center midpoint without a wheel event', ratio > 1
+    && near(afterX, midX, 2) && near(afterY, midY, 2) && await sp.ev('__wheels') === 0,
+    JSON.stringify({ midpoint: [midX, midY], after: [afterX, afterY], ratio }));
+  if (phone) {
+    await tap('touchStart', [[180, 430]]);
+    await tap('touchMove', [[230, 470]]);
+    await tap('touchEnd');
+  }
+  const panned = await shape();
+  check('a one-finger drag pans the diagram', near(panned?.x - pinched?.x, 50) && near(panned?.y - pinched?.y, 40));
+  if (panned) await sp.ev('history.back()');
+  check('Back closes the phone viewer after pinching and panning', !!panned && await sp.until(`!${viewerOpen}`) >= 0);
+
+  const pie = 'pie title Report pie\n  "' + 'Long label '.repeat(12).trim() + '" : 9\n  "Other" : 1';
+  r.report(fence(pie));
+  const legend = (sel) => sp.ev(`(() => { const svg = document.querySelector('${sel}');
+    const label = [...(svg?.querySelectorAll('.legend text') ?? [])].sort((a, b) => b.textContent.length - a.textContent.length)[0];
+    if (!label) return null;
+    const s = svg.getBoundingClientRect(), t = label.getBoundingClientRect();
+    return { natural: svg.viewBox.baseVal.width, spill: (t.right - s.right) * svg.viewBox.baseVal.width / s.width,
+      contained: t.left >= s.left && t.right <= s.right && t.top >= s.top && t.bottom <= s.bottom }; })()`);
+  await sp.until(`!!document.querySelector('${reportBox} > svg .legend')`, 20000);
+  const inlinePie = await legend(`${reportBox} > svg`);
+  if (inlinePie) await sp.click(reportBox);
+  if (await sp.ev(viewerOpen)) await svgReady();
+  const viewerPie = await legend(viewerSVG);
+  check('the phone viewer measures the pie at natural width and keeps its longest legend label inside',
+    inlinePie?.contained && viewerPie?.contained && near(inlinePie.natural, viewerPie.natural), JSON.stringify({ inlinePie, viewerPie }));
+  if (await sp.ev(viewerOpen)) await closeViewer(sp);
+  await sp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  await sp.send('Emulation.clearDeviceMetricsOverride');
+}
+
 // --- reports: a session's reports on its page, diagrams drawn -----------------
 if (run('report')) {
   const port = 4323;
-  const { f, p: bp } = await fresh(port, ['A']);
+  const { f, p: bp } = await fresh(port, ['A', 'B']);
   const base = `http://127.0.0.1:${port}`;
   const sp = await tab(`${base}/s/rep-1`);
   await sp.ev('window.__loaded = 1');
@@ -970,7 +1198,7 @@ if (run('report')) {
   const r = relay(port, 'rep-1');
   const fence = (src) => '```mermaid\n' + src + '\n```\n\n';
   r.report('## First\n\n```mermaid\nflowchart LR\n  A --> B\n```');
-  const drawn = await sp.until(`!!document.querySelector('.reports article svg')`, 20000) >= 0;
+  const drawn = await sp.until(`!!document.querySelector('.reports article .diagram > svg')`, 20000) >= 0;
   const hidden = await sp.ev(`document.visibilityState === 'hidden' && window.__loaded === 1`);
   check('a first report reaches the hidden session tab without a reload, its diagram an SVG, and dots its project on the board tab and its Sessions row on its own',
     drawn && hidden && await bp.until(projectDotted) >= 0 && await sp.ev(dotted), `drawn=${drawn} hidden=${hidden} board=${await bp.ev(projectDotted)} own=${await sp.ev(dotted)}`);
@@ -987,11 +1215,11 @@ if (run('report')) {
     cleared && boardCleared && reloaded, `cleared=${cleared} board=${boardCleared} reloaded=${reloaded}`);
 
   const t1 = await sp.ev(`document.querySelector('.reports article').dataset.time`);
-  await sp.ev(`document.querySelector('.reports article svg').__mark = 1`);
+  await sp.ev(`document.querySelector('.reports article .diagram > svg').__mark = 1`);
   r.report('## Second\n\n```mermaid\nflowchart LR\n  C --> D\n```');
   const back = await bp.until(projectDotted, 5000) >= 0;
-  const both = await sp.until(`document.querySelectorAll('.reports article svg').length === 2`, 20000) >= 0;
-  const kept = await sp.ev(`document.querySelector('.reports article[data-time="${t1}"] svg')?.__mark === 1 && document.querySelector('.reports article').dataset.time !== '${t1}'`);
+  const both = await sp.until(`document.querySelectorAll('.reports article .diagram > svg').length === 2`, 20000) >= 0;
+  const kept = await sp.ev(`document.querySelector('.reports article[data-time="${t1}"] .diagram > svg')?.__mark === 1 && document.querySelector('.reports article').dataset.time !== '${t1}'`);
   check('a newer report with the session page hidden dots it again, lands above the first, and the first\'s diagram is the same node',
     back && both && kept, `back=${back} both=${both} kept=${kept}`);
 
@@ -1011,12 +1239,17 @@ if (run('report')) {
     two && plain.stroked === 0 && plain.glyphs > 0 && plain.shadowed === 0 && plain.seq && plain.icons.length > 0 && plain.icons.every((s) => s === 'none'),
     `two=${two} ${JSON.stringify(plain)}`);
 
+  await checkReportViewer(sp, r, fence);
+  await sp.send('Page.navigate', { url: 'about:blank' });
+  await bp.send('Page.bringToFront');
+
   // z2a7gdgr's hostile diagrams.
   let hits = 0;
   const detector = http.createServer((req, res) => { hits++; res.end(); });
   await new Promise((done) => detector.listen(4398, '127.0.0.1', done));
   const control = 'flowchart LR\n  C --> D';
   agent(f, (b) => {
+    card(b, 'B').notes = fence('flowchart broken');
     card(b, 'A').notes = fence(control)
       + fence('%%{init: {"securityLevel": "loose", "htmlLabels": true, "flowchart": {"htmlLabels": true}}}%%\nflowchart LR\n  A["<img src=http://127.0.0.1:4398/a onerror=window.__x=1>"] --> B')
       + fence('flowchart LR\n  A --> B\n  click A "javascript:window.__x=1"');
@@ -1025,28 +1258,92 @@ if (run('report')) {
   });
   await bp.until(`!!document.querySelector('.card .meta')`);
   await bp.click('.card .t');
+  await bp.ev(`document.querySelector('#card-title').focus(); document.querySelector('#card-title').select()`);
+  await bp.type('A edited');
+  await bp.key('Enter');
+  await saved(bp);
+  const editedBoard = JSON.stringify(read(f));
   const slots = `(() => { const d = [...document.querySelectorAll('#card .md .diagram')]; return d.length === 5 && d.every((x) => x.querySelector('svg, pre')); })()`;
   const settled = await bp.until(slots, 20000) >= 0;
-  await bp.ev(`document.querySelectorAll('#card .md .diagram svg g').forEach((g) => g.dispatchEvent(new MouseEvent('click', { bubbles: true })))`);
+  const inspect = async (copy = false) => {
+    const safe = await bp.ev(`({ x: window.__x, onerror: document.querySelectorAll('[onerror]').length, img: document.querySelectorAll('#board img, #card img${copy ? ', #viewer img' : ''}').length,
+      js: document.querySelectorAll('a[href^="javascript" i]').length, control: !!document.querySelector('${notesView} .diagram')?.querySelector('svg'),
+      face: !!document.querySelector('.card .b pre > code.language-mermaid') && !document.querySelector('.card .b .diagram') })`);
+    check(copy ? 'hostile diagram copies in the viewer: nothing runs, loads or links to javascript:'
+      : 'hostile diagrams in notes and a comment: the control draws, the face shows code, and nothing runs, loads or links to javascript:',
+      settled && safe.control && safe.face && safe.x === undefined && safe.onerror === 0 && safe.img === 0 && safe.js === 0 && hits === 0,
+      `settled=${settled} ${JSON.stringify(safe)} detector hits=${hits}`);
+  };
+  await clickGroups(bp, '#card .md .diagram');
   await sleep(1500);
-  if (await bp.ev(`document.activeElement.id === 'card-notes'`)) await bp.key('Escape'); // a click on the notes view edits them
-  const safe = JSON.parse(await bp.ev(`JSON.stringify({ x: window.__x, onerror: document.querySelectorAll('[onerror]').length, img: document.querySelectorAll('#board img, #card img').length,
-    js: document.querySelectorAll('a[href^="javascript" i]').length, control: !!document.querySelector('${notesView} .diagram')?.querySelector('svg'),
-    face: !!document.querySelector('.card .b pre > code.language-mermaid') && !document.querySelector('.card .b .diagram') })`));
-  check('hostile diagrams in notes and a comment: the control draws, the face shows code, and nothing runs, loads or links to javascript:',
-    settled && safe.control && safe.face && safe.x === undefined && safe.onerror === 0 && safe.img === 0 && safe.js === 0 && hits === 0,
-    `settled=${settled} ${JSON.stringify(safe)} detector hits=${hits}`);
+  await inspect();
+  if (await bp.ev(viewerOpen)) await closeViewer(bp);
+  const copies = await withDiagramCopies(bp, '#card .md .diagram > svg', () => inspect(true));
+  check('the drawn notes and comment diagrams draw again in the viewer', settled && copies.count > 1 && !copies.failed.length,
+    JSON.stringify({ settled, ...copies }));
   detector.close();
 
-  const size = `(() => { const v = document.querySelector('${notesView} .diagram svg')?.viewBox.baseVal; return v ? v.width + 'x' + v.height : ''; })()`;
+  const notesDiagram = `${notesView} .diagram`;
+  const size = `(() => { const v = document.querySelector('${notesDiagram} svg')?.viewBox.baseVal; return v ? v.width + 'x' + v.height : ''; })()`;
   const drawnSize = await bp.ev(size);
-  await bp.ev(`document.querySelector('${notesView} .diagram svg').__mark = 1`);
-  await bp.click(`${notesView} .diagram`);
-  check('a click on a diagram in the rendered notes edits their source',
-    await bp.ev(`document.activeElement.id === 'card-notes' && ${shown('#card-notes')} && !${shown(notesView)}`),
-    await bp.ev(`document.activeElement.id + ' ' + document.activeElement.tagName`));
+  await bp.ev(`history.replaceState({ notes: 'close' }, '')`);
+  const wasClosed = await bp.ev(`!${viewerOpen}`);
+  await bp.click(notesDiagram);
+  const opened = await bp.ev(viewerOpen);
+  check('clicking a rendered notes diagram opens the viewer and keeps the notes rendered',
+    wasClosed && opened && await bp.ev(`${shown(notesView)} && document.activeElement.id !== 'card-notes'`));
+  if (opened) {
+    await bp.key('u');
+    await bp.key('ArrowDown', { ctrl: true });
+    await saved(bp);
+  }
+  const sameCard = `document.querySelector('#card').open && document.querySelector('#card-title').value === 'A edited'`;
+  check('viewer keys neither undo a saved edit nor step to the next card', opened && !!card(read(f), 'A edited')
+    && JSON.stringify(read(f)) === editedBoard && await bp.ev(sameCard));
+  const historyState = () => bp.ev('history.state');
+  const closed = opened && await closeViewer(bp);
+  const afterClose = await historyState();
+  check('the close button closes the notes viewer and returns to the pre-open entry',
+    closed && afterClose?.notes === 'close' && await bp.ev(sameCard), JSON.stringify({ closed, afterClose }));
+  if (opened) {
+    await bp.click(notesDiagram);
+    await bp.key('Escape');
+    await bp.until(`!${viewerOpen}`);
+    check('Escape closes the notes viewer but leaves the card open', await bp.ev(`!${viewerOpen} && ${sameCard}`));
+
+    await bp.ev(`history.replaceState({ notes: 'copy' }, '')`);
+    await bp.click(notesDiagram);
+    const copied = await bp.until(`!!document.querySelector('${viewerSVG}')`) >= 0;
+    if (copied) await bp.ev(`document.querySelector('#viewer-close').click();
+      document.querySelector('${viewerSVG} g').dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
+    await sleep(300);
+    const openedAgain = await bp.ev(viewerOpen), afterCopy = await historyState();
+    check('clicking the drawn viewer copy while it closes does not reopen it',
+      copied && !openedAgain && afterCopy?.notes === 'copy', JSON.stringify({ copied, openedAgain, afterCopy }));
+    if (openedAgain) await closeViewer(bp);
+
+    await bp.ev(`history.replaceState({ notes: 'reopen' }, '')`);
+    await bp.click(notesDiagram);
+    await bp.ev(`document.querySelector('#viewer-close').click(); document.querySelector('${notesDiagram} + .expand').click()`);
+    await sleep(300);
+    const reopened = await bp.ev(viewerOpen);
+    if (reopened) await bp.ev('history.back()');
+    await bp.until(`!${viewerOpen}`);
+    const afterBack = await historyState();
+    check('closing and immediately reopening leaves just one viewer history entry and does not start editing notes',
+      reopened && afterBack?.notes === 'reopen'
+        && await bp.ev(`!${viewerOpen} && ${sameCard} && ${shown(notesView)} && document.activeElement.id !== 'card-notes'`),
+      JSON.stringify({ reopened, afterBack }));
+  } else {
+    check('Escape closes the notes viewer but leaves the card open', false);
+    check('clicking the drawn viewer copy while it closes does not reopen it', false);
+    check('closing and immediately reopening leaves just one viewer history entry and does not start editing notes', false);
+  }
+  await bp.ev(`document.querySelector('${notesDiagram} svg').__mark = 1`);
+  if (opened) await bp.key('Tab', { shift: true });
   // The save landing while they are typed in sets the hidden view's html again.
-  await bp.ev(`(() => { const t = document.activeElement; t.setSelectionRange(t.value.length, t.value.length); })()`);
+  check('Shift+Tab from the restored expand button focuses the notes source', opened && await bp.ev(`document.activeElement.id === 'card-notes' && ${shown('#card-notes')}`));
+  await bp.ev(`(() => { const t = document.activeElement; if (t.id === 'card-notes') t.setSelectionRange(t.value.length, t.value.length); })()`);
   await bp.type('\n\nmore');
   await saved(bp);
   const replaced = await bp.until(`!document.querySelector('${notesView} .diagram svg')?.__mark`) >= 0;
@@ -1055,6 +1352,15 @@ if (run('report')) {
   const redrawn = await bp.until(`${shown(notesView)} && ${size} === '${drawnSize}'`, 20000) >= 0;
   check('a diagram in notes typed in while a save lands is drawn at its size once they show again',
     drawnSize && replaced && redrawn, `${drawnSize} -> ${await bp.ev(size)} replaced=${replaced}`);
+  await bp.key('ArrowDown', { ctrl: true });
+  const failedNotes = `${notesDiagram} > pre`;
+  await bp.until(shown(failedNotes), 5000);
+  const clickedFailed = await bp.click(failedNotes);
+  const afterFailed = await bp.ev(`({ open: ${viewerOpen}, focus: document.activeElement.id, notesShown: ${shown(notesView)}, editorShown: ${shown('#card-notes')} })`);
+  check('clicking a failed diagram in notes opens the editor without opening the viewer',
+    clickedFailed && !afterFailed.open && afterFailed.focus === 'card-notes' && afterFailed.editorShown && !afterFailed.notesShown,
+    JSON.stringify({ clickedFailed, ...afterFailed }));
+  await bp.send('Page.navigate', { url: 'about:blank' });
 
   const paragraph = 'Read the report beside the questions, without losing your place. '.repeat(12).trim();
   const longReport = Array.from({ length: 8 }, () => paragraph).join('\n\n');

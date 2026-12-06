@@ -62,3 +62,12 @@ The browser SHALL lay out a session page from the session stream it already rece
 
 - **WHEN** a session's first report arrives on its open page at a 1440px window
 - **THEN** the page shows questions left and reports right without a reload
+
+### Requirement: The browser opens a full-screen diagram viewer
+
+The browser SHALL open a rendered Mermaid diagram in a full-screen viewer where the user can zoom and pan.
+
+#### Scenario: Viewing a report flowchart
+
+- **WHEN** the user clicks the rendered flowchart `A --> B` in a report
+- **THEN** the viewer opens at the smaller of screen fit and twice the diagram's natural size and lets the user zoom and pan without changing the report
