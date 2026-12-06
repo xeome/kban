@@ -1,3 +1,5 @@
+import { openViewer } from './viewer.js';
+
 // ui/mermaid.js is large, so it is loaded by a script tag on the first
 // diagram, not bundled into app.js.
 
@@ -69,7 +71,7 @@ const due = new Set();
 
 // Mermaid measures text inside the box it is given: mounted on body, a
 // flex row here, its box squeezed the panel while it drew.
-export function diagram(src) {
+export function diagramBox(src) {
   prune();
   const box = document.createElement('div');
   box.className = 'scroll diagram';
@@ -83,6 +85,32 @@ export function diagram(src) {
   return box;
 }
 
+export function diagram(src) {
+  const box = diagramBox(src);
+  const wrapper = document.createElement('div');
+  wrapper.className = 'diagram-wrap';
+  const expand = document.createElement('button');
+  expand.className = 'icon expand';
+  expand.type = 'button';
+  expand.title = 'Open diagram';
+  expand.setAttribute('aria-label', 'Open diagram');
+  expand.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5H2.5V6m7.5-3.5h3.5V6m0 4v3.5H10m-4 0H2.5V10"/></svg>';
+  wrapper.append(box, expand);
+  const open = (event) => {
+    const svg = box.querySelector(':scope > svg');
+    if (!svg) return;
+    event.preventDefault(); // A diagram in notes is inside the editor's label.
+    event.stopPropagation();
+    openViewer(src, svg, expand);
+  };
+  box.addEventListener('click', open);
+  expand.addEventListener('click', open);
+  expand.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+  });
+  return wrapper;
+}
+
 // A box with no size, under display:none or not yet shown, measures every
 // label as nothing: it draws once it has one.
 async function draw(box) {
@@ -91,6 +119,7 @@ async function draw(box) {
   try {
     const mermaid = await load();
     if (!box.clientWidth) return due.add(box);
+    box.dataset.drawing = id;
     const { svg } = await mermaid.render(id, src, box);
     box.innerHTML = svg; // Mermaid's own output, sanitized under securityLevel strict
     fit(box);
@@ -98,6 +127,8 @@ async function draw(box) {
     const pre = document.createElement('pre');
     pre.textContent = src;
     box.replaceChildren(pre);
+  } finally {
+    if (box.dataset.drawing === id) delete box.dataset.drawing;
   }
 }
 
