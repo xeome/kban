@@ -60,8 +60,8 @@ The browser SHALL lay out a session page from the session stream it already rece
 
 #### Scenario: Receiving the first report on a desktop
 
-- **WHEN** a session's first report arrives on its open page at a 1440px window
-- **THEN** the page shows questions left and reports right without a reload
+- **WHEN** a session's first report arrives on its open page
+- **THEN** the page shows a Questions tab and a Reports tab without a reload, one pane at a time at full width
 
 ### Requirement: The browser opens a full-screen diagram viewer
 
