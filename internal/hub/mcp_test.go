@@ -51,7 +51,7 @@ func TestRelayListsAskAndReport(t *testing.T) {
 	}
 }
 
-const hubDown = "kban hub not reachable: start it with `kban -d`, then try again"
+const hubDown = "kban hub not reachable: start it with `systemctl --user start desk-kban`, or `kban -d -no-open`, then try again"
 
 func TestRelayWhenTheHubDiesMidQuestion(t *testing.T) {
 	g := startSessions(t)

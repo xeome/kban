@@ -25,7 +25,7 @@ var reportSchema = json.RawMessage(`{"type":"object","properties":{"text":{"type
 
 const reportDescription = "Show a report to the user on this session's page in the kban hub, rendered as Markdown with ```mermaid fences drawn as diagrams. Returns the page's URL at once."
 
-const hubDown = "kban hub not reachable: start it with `kban -d`, then try again"
+const hubDown = "kban hub not reachable: start it with `systemctl --user start desk-kban`, or `kban -d -no-open`, then try again"
 
 // relay is one agent session's MCP server: newline-delimited JSON-RPC on
 // stdio. Each ask is one request to the hub, held until the question is

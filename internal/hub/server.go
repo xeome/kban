@@ -89,13 +89,12 @@ func (h *hub) mux(local bool) http.Handler {
 	mux.HandleFunc("POST /api/q/{token}/answer", h.answer)
 	mux.HandleFunc("GET /api/q/{token}/file/{path}", h.image)
 	mux.HandleFunc("POST /api/seen", func(w http.ResponseWriter, r *http.Request) { h.seen(w, r, local) })
-	ask, ack, report := h.ask, h.ack, h.report
+	ask, report := h.ask, h.report
 	if !local {
-		ask, ack, report = http.NotFound, http.NotFound, http.NotFound
+		ask, report = http.NotFound, http.NotFound
 	}
 	mux.HandleFunc("POST /api/ask", ask)
 	mux.HandleFunc("POST /api/report", report)
-	mux.HandleFunc("POST /api/q/{token}/ack", ack)
 	files := http.FileServerFS(uiFS)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if tag := uiTags[strings.TrimPrefix(r.URL.Path, "/")]; tag != "" {

@@ -31,8 +31,6 @@ type hub struct {
 	questions   map[string]*asked    // by token
 	sessionSubs map[*stream]struct{} // /s/{session} pages' streams
 	tail        string               // the tailnet base URL, "" when off the tailnet
-	ackWait     time.Duration
-	browse      func(url string)
 	push        *push
 }
 
@@ -65,7 +63,7 @@ const goneAfter = 5 * time.Second
 func newHub(registry, user string) *hub {
 	h := &hub{registry: registry, user: user, boards: map[string]*served{},
 		sessions: map[string]*session{}, questions: map[string]*asked{}, sessionSubs: map[*stream]struct{}{},
-		ackWait: 3 * time.Second, browse: openBrowser, push: newPush()}
+		push: newPush()}
 	h.reload()
 	h.sent = h.list()
 	return h

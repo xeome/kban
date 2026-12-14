@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -51,7 +50,6 @@ type asked struct {
 	status                    string // open, answered, cancelled
 	answer                    *answer
 	files                     map[string]string // image block path -> file
-	acked                     bool
 	done                      chan []byte
 }
 
@@ -369,17 +367,6 @@ func (h *hub) ask(w http.ResponseWriter, r *http.Request) {
 	s.sitting = append(s.sitting, e)
 	h.sessionsChangedLocked()
 	h.mu.Unlock()
-	local := r.Context().Value(http.LocalAddrContextKey).(net.Addr).String()
-	ack := time.AfterFunc(h.ackWait, func() {
-		h.mu.Lock()
-		lost := e.status == "open" && !e.acked
-		h.mu.Unlock()
-		if lost {
-			h.browse("http://" + local + page)
-		}
-	})
-	defer ack.Stop()
-
 	select {
 	case res := <-e.done:
 		w.Header().Set("Content-Type", "application/json")
@@ -454,16 +441,6 @@ func (e *asked) decide(body map[string]any) (*answer, string) {
 		return nil, "kind: option, defer, text or ask"
 	}
 	return res, ""
-}
-
-// ack is a desktop tab saying it shows the question, so no other opens.
-func (h *hub) ack(w http.ResponseWriter, r *http.Request) {
-	h.mu.Lock()
-	if e := h.questions[r.PathValue("token")]; e != nil {
-		e.acked = true
-	}
-	h.mu.Unlock()
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *hub) image(w http.ResponseWriter, r *http.Request) {

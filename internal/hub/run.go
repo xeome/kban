@@ -85,7 +85,7 @@ func Run(path string, port int, browse, detached bool) error {
 	if ln == nil { // a hub serves this port: one already running, or the one just detached
 		return nil
 	}
-	return serve(ln, registry, browse)
+	return serve(ln, registry)
 }
 
 func claim(port int, path string) (net.Listener, string, error) {
@@ -137,11 +137,8 @@ func detach(port int, browse bool) (int, error) {
 	return 0, fmt.Errorf("the background kban did not answer on port %d within 2s, so it was stopped", port)
 }
 
-func serve(ln net.Listener, registry string, browse bool) error {
+func serve(ln net.Listener, registry string) error {
 	h := newHub(registry, currentUser())
-	if !browse {
-		h.browse = func(string) {}
-	}
 	go h.watch()
 	// The tailnet address too, so the boards open from the owner's other
 	// devices. Never 0.0.0.0.

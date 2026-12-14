@@ -9,7 +9,6 @@ import { Sessions, Sidebar, Tabs } from './view.jsx';
 let boards = [];
 let questions = [];
 let sessions = [];
-const acked = new Set();
 export const sessionURL = (id) => `/s/${encodeURIComponent(id)}`;
 
 export function boardsEvent(list) {
@@ -40,13 +39,6 @@ function side() {
   paint(p ? h(Tabs, { p, shown: ID, session: SESSION }) : null, $('#tabs'));
   paint(p && SESSION !== null ? h(Sessions, { p, session: SESSION }) : null, $('#list'));
   watch();
-  // A question this sidebar shows needs no new tab, hidden or not. The
-  // tailnet listener refuses the ack, so a phone never stops one opening.
-  for (const q of questions) {
-    if (acked.has(q.token)) continue;
-    acked.add(q.token);
-    fetch(`/api/q/${q.token}/ack`, { method: 'POST' }).catch(() => {});
-  }
 }
 
 // A project is the union of its boards', open questions' and sessions', so

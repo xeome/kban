@@ -119,9 +119,9 @@ func TestUnknownWordMakesNoBoard(t *testing.T) {
 	}
 }
 
-// -d once started the hub with only -p, so `kban -d -no-open` still opened
-// a browser tab for every question no page acked.
-func TestDetachedHubKeepsNoOpen(t *testing.T) {
+// A hub once opened a browser tab for each question no page acked within 3 s,
+// so agents that asked while the owner worked in desk flooded the browser.
+func TestAHubOpensNoTabForAQuestion(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the fake browser is an xdg-open on PATH")
 	}
@@ -171,30 +171,14 @@ func TestDetachedHubKeepsNoOpen(t *testing.T) {
 		}()
 		return opened, returned
 	}
-	quietOpened, quietAsk := hub("-d", "-no-open") // asked first, so its ack moment passes first
-	opened, ask := hub("-d")
-	held := func() {
-		for name, c := range map[string]chan string{"-d": ask, "-d -no-open": quietAsk} {
-			select {
-			case r := <-c:
-				t.Fatalf("kban %s let the ask go before the wait ended: %s", name, r)
-			default:
-			}
-		}
+	opened, ask := hub("-d") // a hub that may open a browser, as a terminal kban does
+	time.Sleep(4 * time.Second)
+	select {
+	case r := <-ask:
+		t.Fatalf("kban let the ask go before it was answered: %s", r)
+	default:
 	}
-
-	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		held()
-		if _, err := os.Stat(opened); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("kban -d opened no browser in 15s for a question no page acked")
-		}
-	}
-	time.Sleep(time.Second)
-	held()
-	if b, err := os.ReadFile(quietOpened); err == nil {
-		t.Fatalf("kban -d -no-open opened %s", b)
+	if b, err := os.ReadFile(opened); err == nil {
+		t.Fatalf("kban opened %s for a question", b)
 	}
 }

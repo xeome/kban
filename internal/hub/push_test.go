@@ -119,7 +119,6 @@ func TestASilentNtfyNeverStallsThePollLoop(t *testing.T) {
 	path := newBoardFile(t, t.TempDir(), "TODO.json", "A")
 	h, ts := startHub(t, path)
 	g := &sessionHub{t: t, h: h, ts: ts, dir: t.TempDir()}
-	h.ackWait = time.Hour
 	held, ended := make(chan struct{}, 1), make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.ReadAll(r.Body) //nolint:errcheck // Drain the request so the server sees a hang-up; the test checks cancellation.
@@ -193,18 +192,13 @@ func TestSeenDropsOnlyWhatItNames(t *testing.T) {
 	none(t, got, "T1, which seen named")
 }
 
-// The phone's seen counts, but only a desktop tab's ack stops xdg-open.
-func TestSeenFromThePhoneDropsTheQuestionButOpensATab(t *testing.T) {
+func TestSeenFromThePhoneDropsTheQuestion(t *testing.T) {
 	g := startSessions(t)
 	got := ntfy(t, g)
 	g.relay("s").Ask(testrelay.Question())
 	tok := g.token("s", "D7")
 	if code := seen(t, g.tail.URL, "application/json", map[string]any{"tokens": []string{tok}}); code != 204 {
 		t.Errorf("seen on the tailnet: %d, want 204", code)
-	}
-	time.Sleep(ackWait + 400*time.Millisecond)
-	if tabs := g.tabs(); len(tabs) != 1 {
-		t.Errorf("xdg-open got %v, want one tab", tabs)
 	}
 	g.h.push.tick(time.Now().Add(2 * time.Hour))
 	none(t, got, "a question the phone saw")

@@ -15,14 +15,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/xeome/kban/internal/testrelay"
 )
-
-const ackWait = 300 * time.Millisecond
 
 var png1 = []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89" +
 	"\x00\x00\x00\rIDATx\x9ccc\xf8\xcf\x00\x00\x00\x02\x01\x01\x00z:\xc6\xf0\x00\x00\x00\x00IEND\xaeB`\x82")
@@ -38,8 +35,6 @@ type sessionHub struct {
 	h        *hub
 	ts, tail *httptest.Server
 	dir      string
-	mu       sync.Mutex
-	opened   []string
 }
 
 func startSessions(t *testing.T, paths ...string) *sessionHub {
@@ -47,8 +42,6 @@ func startSessions(t *testing.T, paths ...string) *sessionHub {
 	h, ts := startHub(t, paths...)
 	t.Cleanup(ts.CloseClientConnections) // before Close, which waits for held asks
 	g := &sessionHub{t: t, h: h, ts: ts, dir: t.TempDir()}
-	h.ackWait = ackWait
-	h.browse = func(u string) { g.mu.Lock(); g.opened = append(g.opened, u); g.mu.Unlock() }
 	h.push.locked = func() bool { return false }
 	h.push.topic = filepath.Join(g.dir, "no-topic")
 	g.tail = httptest.NewServer(h.tailnet())
@@ -58,12 +51,6 @@ func startSessions(t *testing.T, paths ...string) *sessionHub {
 
 func (g *sessionHub) relay(session string) *testrelay.Proc {
 	return testrelay.Start(g.t, portOf(g.ts), session, g.dir)
-}
-
-func (g *sessionHub) tabs() []string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return append([]string(nil), g.opened...)
 }
 
 type sittingView struct {
@@ -448,41 +435,6 @@ func TestImagesAreServedByBlockPathWhileOpen(t *testing.T) {
 	answerOf(t, r, id)
 	if resp, _ := file(g.ts.URL, tok, "rows[0].cells[0]"); resp.StatusCode == 200 {
 		t.Error("served after the question closed")
-	}
-}
-
-func TestATabOpensUnlessADesktopTabAcks(t *testing.T) {
-	for _, c := range []struct {
-		name   string
-		ack    func(g *sessionHub, tok string) int
-		opened int
-	}{
-		{"no tab", func(*sessionHub, string) int { return 204 }, 1},
-		{"a desktop tab", func(g *sessionHub, tok string) int {
-			code, _ := post(t, g.ts.URL+"/api/q/"+tok+"/ack", "application/json", nil)
-			return code
-		}, 0},
-		{"a phone", func(g *sessionHub, tok string) int {
-			code, _ := post(t, g.tail.URL+"/api/q/"+tok+"/ack", "application/json", nil)
-			return code
-		}, 1},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			g := startSessions(t)
-			r := g.relay("sess-1")
-			r.Ask(testrelay.Question())
-			if code := c.ack(g, g.token("sess-1", "D7")); code != 204 && (c.name != "a phone" || code != 404) {
-				t.Errorf("ack: %d", code)
-			}
-			time.Sleep(ackWait + 400*time.Millisecond)
-			tabs := g.tabs()
-			if len(tabs) != c.opened {
-				t.Fatalf("xdg-open got %v, want %d tabs", tabs, c.opened)
-			}
-			if c.opened == 1 && tabs[0] != g.ts.URL+"/s/sess-1" {
-				t.Errorf("opened %s, want the session page on 127.0.0.1", tabs[0])
-			}
-		})
 	}
 }
 
