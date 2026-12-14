@@ -96,6 +96,29 @@ func TestHelpMakesNoBoard(t *testing.T) {
 	}
 }
 
+// An agent that guessed `kban list -f IDEAS.json` made and registered a board
+// named list, and opened a browser tab on it, once per run.
+func TestUnknownWordMakesNoBoard(t *testing.T) {
+	cwd, config := t.TempDir(), t.TempDir()
+	other := httptest.NewServer(http.NotFoundHandler())
+	defer other.Close()
+	_, port, _ := net.SplitHostPort(other.Listener.Addr().String())
+
+	cmd := exec.Command(os.Args[0], "-no-open", "-p", port, "list", "-f", "IDEAS.json")
+	cmd.Env = append(os.Environ(), "KBAN_TEST_MAIN=1", "XDG_CONFIG_HOME="+config)
+	cmd.Dir = cwd
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 {
+		t.Errorf("kban list: want exit 2, got %v\n%s", err, out)
+	}
+	for _, p := range []string{filepath.Join(cwd, "list"), filepath.Join(config, "kban", "boards")} {
+		if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("kban list left %s (stat: %v)", p, err)
+		}
+	}
+}
+
 // -d once started the hub with only -p, so `kban -d -no-open` still opened
 // a browser tab for every question no page acked.
 func TestDetachedHubKeepsNoOpen(t *testing.T) {

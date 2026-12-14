@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/xeome/kban/internal/cli"
 	"github.com/xeome/kban/internal/hub"
@@ -31,6 +32,12 @@ func main() {
 	if path == "help" {
 		flag.Usage()
 		os.Exit(0)
+	}
+	// A board is a .json file, so a mistyped command never becomes one.
+	if path != "" && !strings.HasSuffix(path, ".json") {
+		fmt.Fprintf(os.Stderr, "kban: unknown command %q\n\n", path)
+		flag.Usage()
+		os.Exit(2)
 	}
 	if path == "" && !*detached && os.Getenv(hub.DetachedEnv) == "" {
 		path = "TODO.json"
