@@ -43,6 +43,16 @@ Agents change the board with these, never by editing the file:
 `TEXT` `-` reads stdin. Exit 1 is a usage or lookup error, 2 a file kban
 cannot read; neither writes the file.
 
+For programs such as desk, which serve a board themselves:
+
+    kban save [-f FILE] < {"base": BOARD, "board": BOARD}
+
+`base` is the board the program last read and `board` what it has now.
+`save` merges that edit with the file as the hub does for a page, writes
+it, and prints the board as `kban show` does. The exit codes are the same;
+an unknown field, or a board with no columns while `base` holds a card, is
+exit 1.
+
 ## Agent sessions
 
 `kban mcp` is an MCP server on stdio with two tools, `ask` and `report`, for

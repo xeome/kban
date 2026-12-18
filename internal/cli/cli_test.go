@@ -115,14 +115,126 @@ func TestCLIUnreadableFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "board.json")
 	src := "{\n  \"columns\": [\n    {\"title\": \"T\", \"cards\": [\n      {\"id\": \"x\", \"title\": \"a\"},\n      {\"title\": \"b\"}\n    ]}\n  ]\n}\n"
 	os.WriteFile(path, []byte(src), 0o644) //nolint:errcheck // The exit status and unchanged-file assertions cover this fixture.
-	for _, args := range [][]string{{"move", "-f", path, "x", "T"}, {"show", "-f", path}} {
-		code, _, stderr := kban(t, "", args...)
+	for _, args := range [][]string{{"move", "-f", path, "x", "T"}, {"show", "-f", path}, {"save", "-f", path}} {
+		code, _, stderr := kban(t, "{\"base\":{\"columns\":[]},\"board\":{\"columns\":[]}}", args...)
 		if code != 2 || !strings.Contains(stderr, "line 5") {
 			t.Errorf("%v = %d %q, want 2 and the line", args, code, stderr)
 		}
 	}
 	if got, _ := os.ReadFile(path); string(got) != src {
 		t.Errorf("file was rewritten:\n%s", got)
+	}
+}
+
+func saveBody(t *testing.T, base, edited board.Board) string {
+	t.Helper()
+	body, err := json.Marshal(map[string]board.Board{"base": base, "board": edited})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+func TestCLISave(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "board.json")
+	// The meta holds what encoding/json would escape and Write does not, in an order Write sorts.
+	titled := func(b string) board.Board {
+		return board.Board{Columns: []board.Column{
+			{Title: "Todo", Cards: []board.Card{{ID: "a", Title: "a"}, {ID: "b", Title: b, Meta: map[string]string{"z": "<1> & 2", "a": "x\u2028y"}}}},
+			{Title: "Done", Cards: []board.Card{}},
+		}}
+	}
+	base := titled("b")
+	os.WriteFile(path, []byte(board.Write(base)), 0o644) //nolint:errcheck // The command and board assertions detect a missing fixture.
+	if code, _, stderr := kban(t, "", "move", "-f", path, "a", "Done"); code != 0 {
+		t.Fatalf("move exited %d: %s", code, stderr)
+	}
+	want := board.Write(board.Merge(base, titled("renamed"), readBoard(t, path)))
+
+	code, stdout, stderr := kban(t, saveBody(t, base, titled("renamed")), "save", "-f", path)
+	if code != 0 {
+		t.Fatalf("save exited %d: %s", code, stderr)
+	}
+	src, _ := os.ReadFile(path)
+	if string(src) != want {
+		t.Errorf("file:\n%s\nwant the merged board as Write prints it:\n%s", src, want)
+	}
+	if _, shown, _ := kban(t, "", "show", "-f", path); stdout != shown {
+		t.Errorf("save printed:\n%s\nwant what show prints:\n%s", stdout, shown)
+	}
+	if b := readBoard(t, path).Columns; len(b[0].Cards) != 1 || b[0].Cards[0].Title != "renamed" || len(b[1].Cards) != 1 || b[1].Cards[0].ID != "a" {
+		t.Errorf("columns = %+v, want b renamed in Todo and a moved to Done", b)
+	}
+
+	was, _ := os.ReadFile(path)
+	now := readBoard(t, path)
+	one, _ := json.Marshal(now)
+	again, _ := json.Marshal(titled("again"))
+	body := saveBody(t, now, titled("again"))
+	extra := func(obj string) string { return "{\"extra\":1," + obj[1:] }
+	twice := titled("again")
+	twice.Columns[0].Cards[1].ID = "a"
+	none := filepath.Join(dir, "none.json")
+	for name, c := range map[string]struct {
+		stdin string
+		args  []string
+	}{
+		"an argument":                    {body, []string{"save", "-f", path, "x"}},
+		"no stdin":                       {"", []string{"save", "-f", path}},
+		"an array":                       {"[" + body + "]", []string{"save", "-f", path}},
+		"no board key":                   {"{\"base\":" + string(one) + "}", []string{"save", "-f", path}},
+		"no base key":                    {"{\"board\":" + string(one) + "}", []string{"save", "-f", path}},
+		"a null board":                   {"{\"base\":" + string(one) + ",\"board\":null}", []string{"save", "-f", path}},
+		"a null base":                    {"{\"base\":null,\"board\":" + string(again) + "}", []string{"save", "-f", path}},
+		"an unknown field in base":       {"{\"base\":" + extra(string(one)) + ",\"board\":" + string(again) + "}", []string{"save", "-f", path}},
+		"an unknown field in board":      {"{\"base\":" + string(one) + ",\"board\":" + extra(string(again)) + "}", []string{"save", "-f", path}},
+		"an unknown field beside them":   {extra(body), []string{"save", "-f", path}},
+		"no columns for a base of cards": {saveBody(t, now, board.Board{}), []string{"save", "-f", path}},
+		"text after the object":          {body + " {}", []string{"save", "-f", path}},
+		"an id used twice":               {saveBody(t, now, twice), []string{"save", "-f", path}},
+		"a missing file":                 {body, []string{"save", "-f", none}},
+	} {
+		os.WriteFile(path, was, 0o644) //nolint:errcheck // The unchanged-file assertion below detects a missing fixture.
+		if code, stdout, stderr := kban(t, c.stdin, c.args...); code != 1 || stderr == "" || stdout != "" {
+			t.Errorf("save with %s = %d, stdout %q, stderr %q, want 1 with only a message", name, code, stdout, stderr)
+		}
+		if got, _ := os.ReadFile(path); !bytes.Equal(got, was) {
+			t.Errorf("save with %s changed the file:\n%s", name, got)
+		}
+	}
+	if _, err := os.Stat(none); err == nil {
+		t.Errorf("save created a board: only init does")
+	}
+
+	// A base with no card has nothing for an empty board to delete, so a board's last columns can go.
+	empty := board.Board{Columns: []board.Column{{Title: "Todo"}, {Title: "Done"}}}
+	os.WriteFile(path, []byte(board.Write(empty)), 0o644) //nolint:errcheck // The exit status and board assertions detect a missing fixture.
+	if code, _, stderr := kban(t, saveBody(t, empty, board.Board{}), "save", "-f", path); code != 0 {
+		t.Errorf("save with no columns for a base of empty columns exited %d: %s", code, stderr)
+	}
+	if cols := readBoard(t, path).Columns; len(cols) != 0 {
+		t.Errorf("columns = %+v, want none", cols)
+	}
+}
+
+func TestCLISaveUnchanged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "board.json")
+	b := board.Board{Columns: []board.Column{{Title: "Todo", Cards: []board.Card{{ID: "a", Title: "a"}}}}}
+	raw, err := json.Marshal(b) // one line, which Parse reads and Write never prints
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(path, raw, 0o644) //nolint:errcheck // The exit status and unchanged-file assertions detect a missing fixture.
+	code, stdout, stderr := kban(t, saveBody(t, b, b), "save", "-f", path)
+	if code != 0 {
+		t.Fatalf("save exited %d: %s", code, stderr)
+	}
+	if _, shown, _ := kban(t, "", "show", "-f", path); stdout != shown || stdout != board.Write(b) {
+		t.Errorf("save printed:\n%s\nwant what show prints:\n%s", stdout, shown)
+	}
+	if got, _ := os.ReadFile(path); !bytes.Equal(got, raw) {
+		t.Errorf("a save that changed nothing rewrote the file:\n%s", got)
 	}
 }
 

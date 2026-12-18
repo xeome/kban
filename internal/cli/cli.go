@@ -21,12 +21,13 @@ var commands = map[string]string{
 	"set":     "ID title|notes|meta.KEY TEXT",
 	"comment": "ID TEXT",
 	"init":    "COLUMN...",
+	"save":    "< {\"base\": BOARD, \"board\": BOARD}",
 }
 
 func IsCommand(name string) bool { return commands[name] != "" }
 
 // Agents change the board only through these, so every card keeps its id,
-// and a browser save landing during a command keeps both changes. Exit 1 is a usage or lookup error,
+// and a browser save landing during a command keeps both changes; save does the same for another program's edit. Exit 1 is a usage or lookup error,
 // or show output that could not be written; 2 a file kban cannot read; neither writes the file.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	name, args := args[0], args[1:]
@@ -49,7 +50,11 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	a := fl.Args()
-	if n := len(a); n != len(strings.Fields(commands[name])) && (name != "show" || n != 0) && (name != "init" || n <= 0) {
+	want := len(strings.Fields(commands[name]))
+	if name == "save" {
+		want = 0 // its usage text names stdin, not arguments
+	}
+	if n := len(a); n != want && (name != "show" || n != 0) && (name != "init" || n <= 0) {
 		fl.Usage()
 		return 1
 	}
@@ -71,6 +76,9 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 		return 0
+	}
+	if name == "save" {
+		return save(*file, stdin, stdout, fail)
 	}
 	text := ""
 	if name != "show" && name != "move" {
@@ -172,6 +180,45 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 	}
+	return 0
+}
+
+// save is the hub's PUT for a program that serves a board itself: base is the
+// board that program last read, board what it has now, merged against the file.
+// A null or missing board would decode as an empty one, and the merge would
+// then delete every card in base from the file; so would a board with no
+// columns. An unknown field is refused, as Parse does, never dropped.
+func save(file string, stdin io.Reader, stdout io.Writer, fail func(error) int) int {
+	var req struct{ Base, Board *board.Board }
+	dec := json.NewDecoder(stdin)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return fail(fmt.Errorf("stdin: %w", err))
+	}
+	if req.Base == nil || req.Board == nil {
+		return fail(errors.New("stdin must hold {\"base\": BOARD, \"board\": BOARD}"))
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fail(errors.New("stdin holds more than one JSON object"))
+	}
+	for _, b := range []board.Board{*req.Base, *req.Board} {
+		if _, err := board.CheckIDs(b); err != nil {
+			return fail(err)
+		}
+	}
+	if len(req.Board.Columns) == 0 && slices.ContainsFunc(req.Base.Columns, func(c board.Column) bool { return len(c.Cards) > 0 }) {
+		return fail(errors.New("board has no columns, which would delete every card in base"))
+	}
+	// Update returns a file it left alone as it is on disk, which need not be the canonical form.
+	var out string
+	if _, err := board.Update(file, func(disk *board.Board) error {
+		*disk = board.Merge(*req.Base, *req.Board, *disk)
+		out = board.Write(*disk)
+		return nil
+	}); err != nil {
+		return fail(err)
+	}
+	io.WriteString(stdout, out) //nolint:errcheck // The board is already saved; failure to print it cannot undo that.
 	return 0
 }
 
